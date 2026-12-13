@@ -20,11 +20,14 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
 - **Theme aware**: picks up the Omarchy accent colour and light/dark mode,
   and follows live when you switch themes
 - **Built-in palettes**: `default`, `matrix`, `midnight`, `mono`, `amber`, `rose`
-- **Alive**: blinks, and can wander around while you are idle
+- **Alive**: blinks, snaps its gaze on big pointer jumps, squints when you
+  click it, and dozes off with half-closed lids after `sleep_after` seconds of
+  stillness (any movement wakes it within 200 ms)
 - **Change it while it runs**: edit the config (applied within a second) or
   talk to the running instance with `ctl`
-- **Lightweight**: cached eye sprites, dirty-flag redraws, a single unix-socket
-  round trip per sample — roughly 0 % CPU at rest and 2–4 % while tracking
+- **Lightweight**: cached eye sprites, a frame clock that only runs while
+  something moves, and a surface cut to the eyes themselves — measured 0.3 %
+  idle and 1.5 ms per frame while tracking ([numbers](docs/performance.md))
 
 ## Requirements
 
@@ -71,6 +74,8 @@ click_through = true
 mode = "overlay"
 interactive = false
 reduced_motion = false
+sleep_after = 60
+reactive = true
 ```
 
 or use the control socket:
@@ -85,8 +90,9 @@ python3 neo_eyes.py ctl spread 0.2
 python3 neo_eyes.py ctl pupil 0.5
 python3 neo_eyes.py ctl position center
 python3 neo_eyes.py ctl blink off
-python3 neo_eyes.py ctl fullscreen    # the whole output, or: ctl overlay
+python3 neo_eyes.py ctl fullscreen    # eyes on the whole output, or: ctl overlay
 python3 neo_eyes.py ctl interactive on
+python3 neo_eyes.py ctl sleep_after 0   # never doze off
 python3 neo_eyes.py ctl quit
 ```
 
@@ -114,15 +120,19 @@ python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 - The eyes are drawn into a transparent `gtk4-layer-shell` surface on the
   overlay layer with an **empty input region**, so clicks reach the window
   below. Keyboard mode is off, so it never steals focus.
-- Fullscreen keeps the same layer but anchors to all four edges with an
-  exclusive zone of `0`, so the surface is laid out inside the area the bar
-  reserved and never covers it. The pair is capped at 28 % of the output
-  height and centred.
+- Fullscreen designs the pair on the whole output (capped at 28 % of its
+  height), then **cuts the surface down to the eyes** and leaves it to be
+  centred, so the bar, panels and windows are untouched and each frame
+  composites 0.24 MP instead of the full output. Leaving restores the previous
+  size, position and monitor.
 - A layer surface cannot change its keyboard mode after it is mapped, so
   entering or leaving fullscreen rebuilds the surface; the new one fades in
   over 250 ms (`reduced_motion` turns that off).
 - The pointer position is read from the Hyprland command socket. At rest the
   sampling rate drops to 10 Hz; a moving pointer is sampled at `fps`.
+- Blinks, squints and the doze transition reuse the cached eye under a
+  vertical squash and are paced at 24 Hz; only the gaze runs at `fps`. A
+  dozing eye does not blink at all, which is the idle floor.
 - The static part of each eye (shadow, sclera, outline, eyelid shade) is
   rendered once into an offscreen surface, and the iris/pupil into a small
   sprite. A normal frame is two blits instead of ~20 cairo operations, and
@@ -142,7 +152,7 @@ whole monitor can look like it has eyes.
   ([details](docs/requirements.md#10-milestones))
   - [x] M1 — scalable shape, one expression path, `--selfcheck`
   - [x] M2 — fullscreen mode, click-through, fade, Escape / double click
-  - [ ] M3 — drowsy eyes, click squints, measured performance
+  - [x] M3 — drowsy eyes, click squints, measured performance
   - [ ] M4 — presets, autostart, docs
 - [ ] follow the pointer across monitors and move between them
 - [ ] custom sclera/outline colours, not just the accent

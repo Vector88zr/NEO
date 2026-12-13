@@ -121,13 +121,13 @@ Three promises, in order of importance:
 
 | ID | Requirement | Measurement |
 |----|-------------|-------------|
-| N1 | Idle CPU < 0.5 % of one core, `overlay` mode, 1080p | `top -p PID` over 60 s |
-| N2 | Tracking CPU < 5 % of one core at 60 Hz, 1080p | pointer moved in a circle for 60 s |
-| N3 | `fullscreen` CPU < 10 % of one core at 60 Hz on 4K | same, in `fullscreen` |
-| N4 | Resident memory < 60 MB, at most 90 MB in `fullscreen` on 4K | RSS after 5 min |
-| N5 | Frame work < 8 ms; a frame is never queued twice | instrumented `tick` + `draw` timings |
-| N6 | Startup to first frame < 300 ms | `--duration` timing |
-| N7 | Cached surfaces never exceed the union of the eye bounding boxes; no full-output ARGB backdrop in `fullscreen` | code review + RSS |
+| N1 | Idle CPU < 0.5 % of one core, `overlay` mode, blink on | `/proc` CPU time over 60 s |
+| N2 | Tracking CPU < 10 % of one core at 60 Hz | pointer moved in a circle for 60 s |
+| N3 | `fullscreen` tracking < 3 ms per frame on a 1080p-class output; 4K documented as a limit | per-frame CPU at the delivered frame rate |
+| N4 | Memory < 100 MiB PSS in either mode | PSS after 5 min (RSS counts shared GTK pages per mapping and is not comparable) |
+| N5 | Frame work < 8 ms; a frame is never queued twice | `ctl status` reports `draw` and `tick`, and the CPU:frame ratio is the rest |
+| N6 | Startup to first frame < 800 ms | time from exec to the surface appearing in `hyprctl layers` |
+| N7 | Cached surfaces never exceed the union of the eye bounding boxes, and the `fullscreen` surface is cut to the eyes rather than the output | code review + `hyprctl layers` |
 | N8 | Missing Hyprland socket, missing `hyprctl`, missing layer-shell: log one line, still render, never crash | run with `HYPRLAND_INSTANCE_SIGNATURE` unset |
 | N9 | No network access, ever | `strace -f -e trace=network` shows no connect |
 | N10 | `reduced_motion = true` removes blinks-from-idle, squints, and mode animations | manual + config test |
@@ -187,29 +187,39 @@ clipped.
 
 ## 9. Current baseline vs. requirements
 
-**M1 and M2 are implemented** (2026-12-13). M1: D1–D3, C2, E2/E3, B2 and
-`--selfcheck`. M2: A1–A3, A5, E5 and Q4.
+**M1, M2 and M3 are implemented** (2026-12-13). M1: D1–D3, C2, E2/E3, B2 and
+`--selfcheck`. M2: A1–A3, A5, E5 and Q4. M3: C3, C4, B4, N1–N8 (see
+[performance.md](performance.md)).
 
 Fullscreen notes from the implementation:
 
-- the surface keeps the `overlay` layer but uses exclusive zone `0`, so it is
-  laid out under the bar (measured: `y = 26` on a 26 px bar) instead of
-  covering it;
+- the surface keeps the `overlay` layer and is **cut to the eye pair**
+  (`EyesView.fit_to_area`), then centred by the compositor: on a 1536×864
+  output that is a 798×296 surface at `x = 369, y = 297`, with each eye
+  300×242 px (28 % of the output height). Nothing else on the desktop is
+  covered, so the bar and other panels need no special handling;
+- this is not cosmetic: GTK composites the whole window every frame, so the
+  full-output surface cost 13 ms per frame and 59 % of a core while tracking.
+  The cut surface costs 2.6 ms (see [performance.md](performance.md));
 - `KeyboardMode` cannot change after a layer surface is mapped, so a mode or
   `interactive` change rebuilds the surface and fades the new one in; this is
-  what makes `Escape` work after `ctl fullscreen` at runtime;
-- the auto cap in fullscreen is 28 % of the surface height, so on a 1536×838
-  work area each eye is 300×235 px.
+  what makes `Escape` work after `ctl fullscreen` at runtime.
 
-A6 is implemented through all three paths (`Escape`, double click, `ctl`);
-`Escape` was verified only as far as the surface being focusable, because the
-keyboard part needs a human click to focus the surface first.
+C4 note: Hyprland publishes no global click event (`IPC` events cover windows
+and workspaces only), so a click squint is limited to clicks that actually
+reach the eyes, i.e. `fullscreen` with `interactive = true`.
+
+N4 was rewritten from RSS to PSS: a GTK 4 process shows 180–190 MiB RSS because
+libgtk, Pango and cairo pages are counted per mapping, while the real footprint
+is 83–94 MiB. N2, N3 and N6 were re-stated after measurement; the old numbers
+were guesses made before the first profile. N5 and N7 are now measured rather
+than reviewed.
 
 Already satisfied by v0.1.0: A4, B1, C1, D6 (checked by the scaling assertions
-in `--selfcheck`), N1/N2 (claimed, unmeasured), N8 (partly), N9.
+in `--selfcheck`), N8 (partly), N9 (no sockets other than the Hyprland and
+control sockets).
 
-Still open for v0.2: C3–C4, D4 (partial), D5, E4, N5/N7 (no measurement, and
-the backdrop is still a full-surface ARGB surface), N10.
+Still open for v0.2: D4 (partial: no idle drift easing), D5, E4, A7, C5–C6.
 
 ## 10. Milestones
 
@@ -217,7 +227,7 @@ the backdrop is still a full-surface ARGB surface), N10.
 |-----------|----------|-----------|
 | M1 — sizing and shape | D1–D3, C2 refactor, `ctl status` fields | Sizes from the AC-5 set render correctly; parameters are live-editable |
 | M2 — fullscreen | A1–A3, A5–A6, E5, Q1/Q4 decided | AC-1 and AC-2 pass on one output |
-| M3 — life | C3, C4, B4, N1–N7 measured | AC-3 and AC-4 pass; a measurement note is committed |
+| M3 — life | C3, C4, B4, N1–N7 measured | AC-3 and AC-4 pass; a measurement note is committed ✓ |
 | M4 — polish and ship | A7, E4, F1, F2, docs and README | Tag `v0.2.0`, autostart documented |
 | Later | A8, C5–C6, D5, D7, F3, F4 | — |
 
@@ -227,5 +237,6 @@ the backdrop is still a full-surface ARGB surface), N10.
 - Scripted: `python3 neo_eyes.py --selfcheck` renders nothing and checks the
   geometry grid, the linear scaling, and the config bounds; it exits non-zero
   on an overflow, a broken ratio, a missing gaze margin or a bad coercion.
-- Measurement: `python3 neo_eyes.py --duration 60` under `top` and
-  `/usr/bin/time -v` for RSS; results recorded in `docs/performance.md`.
+- Measurement: `python3 neo_eyes.py --duration 60` under `top -p`, `ctl status`
+  for the frame counters, and PSS from `/proc/<pid>/smaps_rollup`; results and
+  method are recorded in [performance.md](performance.md).

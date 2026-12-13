@@ -36,11 +36,18 @@ blink = true
 wander = false
 shadow = true
 
+# Fall drowsy after this many seconds without pointer movement (0 = never).
+sleep_after = 60
+
+# Squint for a moment when the eyes themselves are clicked (needs interactive).
+reactive = true
+
 # Let clicks pass through the eyes to whatever is underneath.
 click_through = true
 
-# "overlay" is a small pair anchored to an edge; "fullscreen" fills the whole
-# output so the monitor itself seems to have eyes. It stays below the bar.
+# "overlay" is a small pair anchored to an edge; "fullscreen" puts the pair in
+# the middle of the output, as large as the 28% height cap allows, so the
+# monitor itself seems to have eyes.
 mode = "overlay"
 
 # In fullscreen, accept clicks on the eyes so a double click or Escape leaves

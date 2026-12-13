@@ -57,6 +57,8 @@ HELP = """commands:
   blink <on|off>
   wander <on|off>
   shadow <on|off>
+  sleep_after <seconds|0>  fall drowsy after this much stillness (0 = never)
+  reactive <on|off>       squint when the eyes are clicked
   click_through <on|off>
   monitor <name|auto>
   reload                  re-read the config file
@@ -181,11 +183,17 @@ blink = true
 wander = false
 shadow = true
 
+# Fall drowsy after this many seconds without pointer movement (0 = never).
+sleep_after = 60
+
+# Squint briefly when the eyes are clicked (only reachable with interactive).
+reactive = true
+
 # Let clicks pass through the eyes to whatever is underneath.
 click_through = true
 
-# "overlay" is a small pair anchored to an edge; "fullscreen" fills the whole
-# output so the monitor itself seems to have eyes.
+# "overlay" is a small pair anchored to an edge; "fullscreen" puts the pair in
+# the middle of the output, as large as the 28% height cap allows.
 mode = "overlay"
 
 # In fullscreen, accept clicks on the eyes themselves, so a double click or
@@ -216,6 +224,8 @@ class Config:
     blink: bool = True
     wander: bool = False
     shadow: bool = True
+    sleep_after: int = 60
+    reactive: bool = True
     click_through: bool = True
     mode: str = "overlay"
     interactive: bool = False
@@ -294,10 +304,12 @@ def _coerce(field_name: str, value):
             return 0
         number = int(value)
         return max(0, min(4320, number))
+    if field_name == "sleep_after":
+        return max(0, min(7200, int(value)))
     if field_name == "opacity":
         return max(0.05, min(1.0, float(value)))
     if field_name in ("blink", "wander", "shadow", "click_through",
-                      "interactive", "reduced_motion"):
+                      "interactive", "reduced_motion", "reactive"):
         if isinstance(value, str):
             return value.strip().lower() in ("1", "true", "yes", "on")
         return bool(value)
@@ -698,6 +710,11 @@ class EyesView:
     BLINK_CLOSE = 0.075   # s
     BLINK_OPEN = 0.13     # s
     IDLE_AFTER = 2.5      # s before wandering / slow polling
+    SLEEP_LID = 0.55      # lid droop while dozing
+    SLEEP_PUPIL = 0.72    # pupil scale while dozing
+    WAKE_RATE = 14.0      # 1/s, opening again is quick (C3: under 200 ms)
+    DOZE_RATE = 1.2       # 1/s, falling asleep is slow
+    SACCADE_TIME = 0.12   # s, a big target jump snaps instead of sweeping (B4)
 
     def __init__(self, config: Config, palette: Palette, cursor: HyprCursor,
                  tracker: WindowTracker, demo: bool = False) -> None:
@@ -709,10 +726,19 @@ class EyesView:
 
         self.width = 360
         self.height = 170
+        # In fullscreen the surface is only as large as the eyes (N7), so the
+        # geometry is designed on the whole output and then offset into it.
+        self.design: tuple[float, float] | None = None
+        self.origin = (0.0, 0.0)
         self.look = [(0.0, 0.0), (0.0, 0.0)]
         self.openness = 1.0
         self.lid = 0.0
         self.tilt = 0.0
+        self.pupil_scale = 1.0
+        self.squint_level = 0.0
+        self.sleeping = False
+        self._saccade_until = 0.0
+        self._last_targets: list[tuple[float, float]] = []
 
         self._pointer: tuple[float, float] | None = None
         self._last_move = time.monotonic()
@@ -720,9 +746,12 @@ class EyesView:
 
         self._cache_key: tuple | None = None
         self._backdrop: cairo.ImageSurface | None = None
+        self._backdrop_box = (0, 0, 1, 1)
         self._iris_sprite: cairo.ImageSurface | None = None
         self._iris_size = 0.0
+        self._iris_radius = 1.0
         self.frames = 0
+        self.draw_ms = 0.0
 
         now = time.monotonic()
         self._blink_start = -1.0
@@ -740,6 +769,31 @@ class EyesView:
             return self.height * 0.28
         return 0.0
 
+    def fit_to_area(self, width: float, height: float) -> tuple[int, int]:
+        """Lay the eyes out on a full output and return the surface to use.
+
+        The geometry is designed on the whole output, then the surface is cut
+        down to the eyes themselves: a 1536x864 output needs a 798x296
+        surface, which composites five times faster (N5, N7).
+        """
+        self.design = (float(width), float(height))
+        self.width, self.height = self.design
+        shapes = self.shapes()
+        pad = 10.0 + shapes[0].ry * 0.14
+        left = min(shape.bounds()[0] for shape in shapes) - pad
+        top = min(shape.bounds()[1] for shape in shapes) - pad
+        right = max(shape.bounds()[2] for shape in shapes) + pad
+        bottom = max(shape.bounds()[3] for shape in shapes) + pad
+        x0 = max(0, int(math.floor(left)))
+        y0 = max(0, int(math.floor(top)))
+        self.origin = (float(x0), float(y0))
+        return (max(1, int(math.ceil(right)) - x0),
+                max(1, int(math.ceil(bottom)) - y0))
+
+    def clear_design(self) -> None:
+        self.design = None
+        self.origin = (0.0, 0.0)
+
     def shapes(self) -> tuple[EyeShape, EyeShape]:
         config = self.config
         return eye_shapes(
@@ -752,10 +806,15 @@ class EyesView:
     def expression(self) -> Expression:
         return Expression(
             openness=self.openness,
-            lid=self.lid,
-            pupil=self.config.pupil,
+            lid=max(self.lid, self.squint_level),
+            pupil=self.config.pupil * self.pupil_scale,
             tilt=self.tilt,
         )
+
+    def squint(self) -> None:
+        """C4: a short squint; only when interactive clicks can reach us."""
+        if self.config.reactive and not self.config.reduced_motion:
+            self.squint_level = 0.55
 
     # -- state ------------------------------------------------------------- #
 
@@ -767,6 +826,21 @@ class EyesView:
     @property
     def pointer(self) -> tuple[float, float] | None:
         return self._pointer
+
+    @property
+    def blinking(self) -> bool:
+        return self._blink_start >= 0.0
+
+    @property
+    def slow_pose(self) -> bool:
+        """True while only eyelids move. Such frames need far fewer of them."""
+        return (self._blink_start >= 0.0 or self.openness < 0.995
+                or self.lid > 0.01 or self.squint_level > 0.01
+                or self.pupil_scale < 0.99)
+
+    @property
+    def idle(self) -> float:
+        return time.monotonic() - self._last_move
 
     def _gaze(self, cx: float, cy: float, ry: float) -> tuple[float, float]:
         if self._pointer is None:
@@ -781,8 +855,13 @@ class EyesView:
         return dx / distance * reach, dy / distance * reach
 
     def _update_blink(self, now: float) -> float:
-        if not self.config.blink:
+        if not self.config.blink or self.config.reduced_motion:
             self.openness = 1.0
+            return self.openness
+        if self.sleeping and self._blink_start < 0.0:
+            # A dozing eye holds still; this is also the idle floor for N1.
+            self.openness = 1.0
+            self._next_blink = max(self._next_blink, now + 1.5)
             return self.openness
         if self._blink_start < 0.0:
             if now < self._next_blink:
@@ -831,13 +910,18 @@ class EyesView:
     def tick(self, now: float, dt: float) -> bool:
         """Advance the animation. Returns True when a redraw is needed."""
         self._poll_pointer(now)
-        before = (self.openness, self.look[0], self.look[1])
+        before = (self.openness, self.look[0], self.look[1],
+                  self.lid, self.pupil_scale, self.squint_level)
         self._update_blink(now)
+        self._update_mood(now, dt)
+        self.squint_level *= math.exp(-dt * 9.0)
+        if self.squint_level < 0.01:
+            self.squint_level = 0.0
 
         eyes = self.shapes()
         idle = now - self._last_move > self.IDLE_AFTER
         targets = []
-        if self.config.wander and idle:
+        if self.config.wander and idle and not self.sleeping:
             if now >= self._wander_until:
                 angle = random.uniform(0.0, math.tau)
                 reach = random.uniform(0.35, 0.95)
@@ -850,7 +934,16 @@ class EyesView:
         else:
             targets = [self._gaze(shape.cx, shape.cy, shape.ry) for shape in eyes]
 
-        ease = 1.0 - math.exp(-dt * self.LOOK_EASE)
+        # A jump bigger than a quarter of the surface is a saccade (B4).
+        if len(self._last_targets) == len(targets):
+            for (old_x, old_y), (new_x, new_y) in zip(self._last_targets, targets):
+                if math.hypot(new_x - old_x, new_y - old_y) > self.width * 0.25:
+                    self._saccade_until = now + self.SACCADE_TIME
+                    break
+        self._last_targets = list(targets)
+        rate = 45.0 if now < self._saccade_until else self.LOOK_EASE
+
+        ease = 1.0 - math.exp(-dt * rate)
         moved = False
         for index, target in enumerate(targets):
             old_x, old_y = self.look[index]
@@ -860,21 +953,55 @@ class EyesView:
                 moved = True
             self.look[index] = (new_x, new_y)
 
-        if abs(self.openness - before[0]) > 0.002:
-            moved = True
+        for current, previous in zip(
+            (self.openness, self.lid, self.pupil_scale, self.squint_level),
+            (before[0], before[3], before[4], before[5]),
+        ):
+            if abs(current - previous) > 0.002:
+                moved = True
         return moved
+
+    def _update_mood(self, now: float, dt: float) -> None:
+        """Doze off after sleep_after seconds of stillness, wake up quickly."""
+        self.sleeping = (
+            self.config.sleep_after > 0
+            and now - self._last_move > self.config.sleep_after
+        )
+        target_lid = self.SLEEP_LID if self.sleeping else 0.0
+        target_pupil = self.SLEEP_PUPIL if self.sleeping else 1.0
+        waking = target_lid < self.lid or target_pupil > self.pupil_scale
+        ease = 1.0 - math.exp(-dt * (self.WAKE_RATE if waking else self.DOZE_RATE))
+        self.lid += (target_lid - self.lid) * ease
+        self.pupil_scale += (target_pupil - self.pupil_scale) * ease
+        if self.lid < 0.002:
+            self.lid = 0.0
+        if abs(self.pupil_scale - 1.0) < 0.002:
+            self.pupil_scale = 1.0
 
     # -- painting ---------------------------------------------------------- #
 
     FAST_OPEN = 0.995
 
-    def draw(self, _area: Gtk.DrawingArea, cr: cairo.Context,
+    def draw(self, area: Gtk.DrawingArea, cr: cairo.Context,
              width: int, height: int) -> None:
-        self.width, self.height = float(width), float(height)
+        """Timed wrapper; the render itself lives in _render (N5)."""
+        start = time.perf_counter()
+        self._render(area, cr, width, height)
+        cost = (time.perf_counter() - start) * 1000.0
+        self.draw_ms = cost if not self.draw_ms else self.draw_ms * 0.9 + cost * 0.1
+
+    def _render(self, _area: Gtk.DrawingArea, cr: cairo.Context,
+                width: int, height: int) -> None:
+        if self.design is None:
+            self.width, self.height = float(width), float(height)
+        else:
+            self.width, self.height = self.design
         self.frames += 1
         cr.set_operator(cairo.OPERATOR_CLEAR)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
+        if self.origin != (0.0, 0.0):
+            cr.translate(-self.origin[0], -self.origin[1])
 
         expression = self.expression()
         shapes = self.shapes()
@@ -887,22 +1014,15 @@ class EyesView:
 
         if expression.openness >= self.FAST_OPEN and expression.lid <= 0.001:
             # Static parts are cached; only the two iris sprites move.
-            self._ensure_cache()
-            cr.set_source_surface(self._backdrop, 0.0, 0.0)
-            cr.paint()
-            half = self._iris_size / 2.0
-            for index, shape in enumerate(shapes):
-                look_x, look_y = self.look[index]
-                cr.save()
-                _ellipse_path(cr, shape.cx, shape.cy,
-                              shape.rx - 0.6, shape.ry - 0.6)
-                cr.clip()
-                cr.set_source_surface(
-                    self._iris_sprite,
-                    shape.cx + look_x - half, shape.cy + look_y - half,
-                )
-                cr.paint()
-                cr.restore()
+            self._draw_cached(cr, shapes, 1.0)
+            cr.restore()
+            return
+
+        if expression.lid <= 0.001:
+            # A blink: squash the cached open eye instead of repainting it.
+            # The shape is identical to a closing eyelid, and it costs a
+            # fraction of the full path (N5).
+            self._draw_cached(cr, shapes, max(0.03, expression.openness))
             cr.restore()
             return
 
@@ -910,28 +1030,87 @@ class EyesView:
             self._draw_eye(cr, shape, self.look[index], expression)
         cr.restore()
 
+    def _draw_cached(self, cr: cairo.Context, shapes, squash: float) -> None:
+        """Blit the cached backdrop and iris sprites, squashed to ``squash``."""
+        self._ensure_cache()
+        cy = shapes[0].cy
+        x0, y0 = self._backdrop_box[0], self._backdrop_box[1]
+        if squash == 1.0:
+            cr.set_source_surface(self._backdrop, x0, y0)
+            cr.paint()
+        else:
+            # A transformed pattern walks the whole clip, so keep the clip on
+            # the eyes: painting the full output would cost 20x more (N5).
+            cr.save()
+            cr.rectangle(self._backdrop_box[0], self._backdrop_box[1],
+                         self._backdrop_box[2], self._backdrop_box[3])
+            cr.clip()
+            cr.translate(0.0, cy)
+            cr.scale(1.0, squash)
+            cr.translate(0.0, -cy)
+            cr.set_source_surface(self._backdrop, x0, y0)
+            cr.paint()
+            cr.restore()
+
+        half = self._iris_size / 2.0
+        for index, shape in enumerate(shapes):
+            look_x, look_y = self.look[index]
+            eye_ry = shape.ry * squash - 0.6
+            if eye_ry <= 0.4:
+                continue
+            # The iris keeps its round shape and only shrinks when the eyelid
+            # gets close, exactly as the slow path does it.
+            scale = min(1.0, eye_ry * 1.15 / self._iris_radius)
+            centre_x = shape.cx + look_x
+            centre_y = shape.cy + look_y
+            cr.save()
+            _ellipse_path(cr, shape.cx, cy, max(1.0, shape.rx - 0.6), eye_ry)
+            cr.clip()
+            if scale < 0.999:
+                cr.translate(centre_x, centre_y)
+                cr.scale(scale, scale)
+                cr.translate(-centre_x, -centre_y)
+            cr.set_source_surface(self._iris_sprite,
+                                  centre_x - half, centre_y - half)
+            cr.paint()
+            cr.restore()
+
     def _ensure_cache(self) -> None:
         config = self.config
-        key = (self.width, self.height, self.palette, config.shadow,
+        key = (self.width, self.height, self.origin, self.palette, config.shadow,
                config.eye_ratio, config.spread, config.max_eye, config.pupil,
                getattr(config, "mode", "overlay"))
         if key == self._cache_key:
             return
         self._cache_key = key
-        self._backdrop = self._build_backdrop()
-        iris_r = max(2.0, iris_radius(self.shapes()[0].ry))
+        shapes = self.shapes()
+        # N7: the cached backdrop covers the eyes, not the whole output. In
+        # fullscreen that is the difference between 5.1 MiB and 0.7 MiB.
+        left = min(shape.bounds()[0] for shape in shapes)
+        top = min(shape.bounds()[1] for shape in shapes)
+        right = max(shape.bounds()[2] for shape in shapes)
+        bottom = max(shape.bounds()[3] for shape in shapes)
+        pad = 8.0 + shapes[0].ry * 0.12
+        x0 = max(0, int(math.floor(left - pad)))
+        y0 = max(0, int(math.floor(top - pad)))
+        x1 = min(int(math.ceil(self.width)), int(math.ceil(right + pad)))
+        y1 = min(int(math.ceil(self.height)), int(math.ceil(bottom + pad)))
+        self._backdrop_box = (x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+        self._backdrop = self._build_backdrop(shapes)
+        iris_r = max(2.0, iris_radius(shapes[0].ry))
+        self._iris_radius = iris_r
         self._iris_size = float(int(math.ceil(iris_r * 2.0 + 4.0)))
         self._iris_sprite = self._build_iris(iris_r, int(self._iris_size))
 
-    def _build_backdrop(self) -> cairo.ImageSurface:
-        surface = cairo.ImageSurface(
-            cairo.FORMAT_ARGB32, max(1, int(self.width)), max(1, int(self.height))
-        )
+    def _build_backdrop(self, shapes) -> cairo.ImageSurface:
+        x0, y0, width, height = self._backdrop_box
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
         cr = cairo.Context(surface)
         cr.set_operator(cairo.OPERATOR_CLEAR)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
-        for shape in self.shapes():
+        cr.translate(-x0, -y0)
+        for shape in shapes:
             self._paint_base(cr, shape)
         surface.flush()
         return surface
@@ -1101,6 +1280,7 @@ def run_ctl(arguments: list[str]) -> int:
 
 class App:
     FADE_TIME = 0.25   # s, fade after a mode switch (E5)
+    MOOD_STEP = 0.042  # s, frame interval while only eyelids move
 
     def __init__(self, config: Config, config_path: Path, overrides: dict,
                  demo: bool = False, duration: float = 0.0) -> None:
@@ -1127,6 +1307,9 @@ class App:
         self._home_monitor = None
         self._fade_start: float | None = None
         self._input_key: tuple | None = None
+        self._tick_source: int | None = None
+        self._idle_poll: int | None = None
+        self.tick_ms = 0.0
 
     # -- lifecycle --------------------------------------------------------- #
 
@@ -1191,7 +1374,23 @@ class App:
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
-        self.area.add_tick_callback(self._on_tick)
+        self._tick_source = None
+        self._stop_idle_poll()
+        self._start_tick()
+
+    def _start_tick(self) -> None:
+        """Drive animation from the frame clock only while something moves."""
+        if self._tick_source is None:
+            self._tick_source = self.area.add_tick_callback(self._on_tick)
+
+    def _start_idle_poll(self) -> None:
+        if self._idle_poll is None:
+            self._idle_poll = GLib.timeout_add(100, self._on_idle_poll)
+
+    def _stop_idle_poll(self) -> None:
+        if self._idle_poll is not None:
+            GLib.source_remove(self._idle_poll)
+            self._idle_poll = None
 
     def _apply_window_state(self) -> None:
         """Anchors, layer-shell zone, keyboard mode, size and monitor."""
@@ -1209,12 +1408,20 @@ class App:
             if self._fullscreen_monitor is None:
                 self._fullscreen_monitor = self._pointer_monitor()
             monitor = self._fullscreen_monitor or self._home_monitor
+            width = height = -1
             if monitor is not None:
                 Gtk4LayerShell.set_monitor(self.window, monitor)
-            self.window.set_default_size(-1, -1)
-            self.area.set_size_request(-1, -1)
+                geometry = monitor.get_geometry()
+                width, height = self.view.fit_to_area(
+                    float(geometry.width), float(geometry.height)
+                )
+            else:
+                log("no monitor to fill; keeping the configured size")
+            self.window.set_default_size(width, height)
+            self.area.set_size_request(width, height)
         else:
             self._fullscreen_monitor = None
+            self.view.clear_design()
             if self.config.monitor:
                 self._apply_monitor()
             elif self._home_monitor is not None:
@@ -1276,11 +1483,11 @@ class App:
         return False
 
     def _on_click(self, gesture, presses: int, _x: float, _y: float) -> None:
-        if self.config.mode != "fullscreen":
+        if gesture.get_current_button() != 1:
             return
-        if gesture.get_current_button() != 1 or presses < 2:
-            return
-        self._set("mode", "overlay")
+        self.view.squint()
+        if self.config.mode == "fullscreen" and presses >= 2:
+            self._set("mode", "overlay")
 
     def _on_duration(self) -> bool:
         self.quit()
@@ -1297,28 +1504,60 @@ class App:
         self.loop.quit()
 
     def _on_tick(self, _widget, _clock) -> bool:
-        now = time.monotonic()
+        if self._advance(time.monotonic()):
+            return True
+        self._tick_source = None      # returning False stops the frame clock
+        self._start_idle_poll()
+        return False
+
+    def _on_idle_poll(self) -> bool:
+        self._idle_poll = None
+        if self._advance(time.monotonic()):
+            self._start_tick()
+            return False
+        return True
+
+    def _advance(self, now: float) -> bool:
+        """One animation step. Returns True while frames are still needed."""
         interval = 1.0 / self.config.fps
-        if now - self._last_update < interval * 0.9:
+        if self.view.slow_pose:
+            # A blink, doze or squint moves four times slower than the gaze,
+            # so 60 Hz is wasted work: this is most of the N1 budget.
+            interval = max(interval, self.MOOD_STEP)
+        if now - self._last_update < interval * 0.9 and self._fade_start is None:
             return True
         dt = 0.0 if self._last_update == 0.0 else min(0.12, now - self._last_update)
         self._last_update = now
-        if dt > 0.0 and self.view.tick(now, dt):
+        tick_start = time.perf_counter()
+        active = self.view.tick(now, dt)
+        tick_cost = (time.perf_counter() - tick_start) * 1000.0
+        self.tick_ms = (tick_cost if not self.tick_ms
+                        else self.tick_ms * 0.9 + tick_cost * 0.1)
+        if self.view.blinking:
+            # Keep the clock alive: an unchanged instant at the start of a
+            # blink must not drop us back to the 100 ms idle poll.
+            active = True
+        if active:
             self.area.queue_draw()
-        self._drive_fade(now)
+        if self._drive_fade(now):
+            active = True
         self._refresh_input_region()
-        return True
+        return active
 
-    def _drive_fade(self, now: float) -> None:
-        """Fade in after a mode switch (E5), unless reduced_motion is set."""
+    def _drive_fade(self, now: float) -> bool:
+        """Fade in after a mode switch (E5), unless reduced_motion is set.
+
+        Returns True while the fade is still running.
+        """
         if self._fade_start is None:
-            return
+            return False
         elapsed = now - self._fade_start
         if self.config.reduced_motion or elapsed >= self.FADE_TIME:
             self._fade_start = None
             self.area.set_opacity(self.config.opacity)
-            return
+            return False
         self.area.set_opacity(self.config.opacity * _smoothstep(elapsed / self.FADE_TIME))
+        return True
 
     def _refresh_input_region(self) -> None:
         """Keep the interactive hit area glued to the eyes as the window resizes."""
@@ -1326,6 +1565,7 @@ class App:
             return
         key = (self.config.mode, self.config.click_through,
                self.config.interactive, self.view.width, self.view.height,
+               self.view.origin,
                self.window.get_width(), self.window.get_height())
         if key != self._input_key:
             self._apply_input_region()
@@ -1376,9 +1616,12 @@ class App:
         if mode_changed:
             self._apply_mode()
         elif config.mode == "fullscreen":
-            if config.click_through != old.click_through or (
-                config.eye_ratio, config.spread, config.max_eye
-            ) != (old.eye_ratio, old.spread, old.max_eye):
+            if (config.eye_ratio, config.spread, config.max_eye, config.pupil) != (
+                old.eye_ratio, old.spread, old.max_eye, old.pupil
+            ):
+                # The surface is cut to the eyes, so a new shape is a new size.
+                self._apply_window_state()
+            elif config.click_through != old.click_through:
                 self._apply_input_region()
         else:
             if config.size != old.size:
@@ -1426,7 +1669,8 @@ class App:
                 x1, y1, x2, y2 = shape.bounds()
                 pad = max(6.0, shape.ry * 0.08)
                 region.union(cairo.RectangleInt(
-                    int(x1 - pad), int(y1 - pad),
+                    int(x1 - pad - self.view.origin[0]),
+                    int(y1 - pad - self.view.origin[1]),
                     int(x2 - x1 + 2 * pad), int(y2 - y1 + 2 * pad),
                 ))
         self._input_key = (self.config.mode, self.config.click_through,
@@ -1445,8 +1689,8 @@ class App:
             Gtk4LayerShell.set_anchor(window, edge, False)
             Gtk4LayerShell.set_margin(window, edge, 0)
         if self.config.mode == "fullscreen":
-            for edge in edges:
-                Gtk4LayerShell.set_anchor(window, edge, True)
+            # Anchoring nothing centres the surface on the output, and it is
+            # only as large as the eyes, so nothing else is covered (N7).
             return
         if self.config.position == "top":
             Gtk4LayerShell.set_anchor(window, Gtk4LayerShell.Edge.TOP, True)
@@ -1566,7 +1810,8 @@ class App:
                        "pupil", "max_eye", "position", "margin",
                        "fps", "opacity", "blink", "wander", "shadow",
                        "click_through", "mode", "interactive",
-                       "reduced_motion", "monitor"):
+                       "reduced_motion", "sleep_after", "reactive",
+                       "monitor"):
             if not arguments:
                 return f"error: {command} needs a value"
             raw = " ".join(arguments)
@@ -1598,19 +1843,23 @@ class App:
             f"{APP_NAME} {VERSION}  (pid {os.getpid()})",
             f"theme     {self.palette.name}",
             f"size      {config.size}",
-            f"mode      {config.mode} (interactive {'on' if config.interactive else 'off'})",
+            f"mode      {config.mode} (interactive {'on' if config.interactive else 'off'}"
+            f", surface {self.window.get_width()}x{self.window.get_height()})",
             f"shape     eye_ratio {config.eye_ratio:g}  spread {config.spread:g}  "
             f"pupil {config.pupil:g}  max_eye {config.max_eye or 'none'}",
             f"position  {config.position} (margin {config.margin})",
             f"fps       {config.fps}",
             f"opacity   {config.opacity:g}",
             f"blink     {'on' if config.blink else 'off'}",
+            f"mood      {'sleeping' if self.view.sleeping else 'awake'} "
+            f"(idle {self.view.idle:.0f}s)",
             f"wander    {'on' if config.wander else 'off'}",
             f"shadow    {'on' if config.shadow else 'off'}",
             f"clickthru {'on' if config.click_through else 'off'}",
             f"monitor   {config.monitor or 'auto'}",
             f"rect      {rect}",
-            f"frames    {self.view.frames}",
+            f"frames    {self.view.frames} "
+            f"(draw {self.view.draw_ms:.2f} ms, tick {self.tick_ms:.2f} ms)",
             f"cursor    {pointer if pointer else 'unknown'}",
         ]
         if pointer is None and self.cursor.error:
@@ -1752,6 +2001,117 @@ def selfcheck(stream=sys.stdout) -> int:
         except ValueError:
             pass
 
+    # C3: doze off after sleep_after, wake within 200 ms of movement.
+    config = Config(sleep_after=1)
+    view = EyesView(config, build_palette(config), HyprCursor(),
+                    WindowTracker("neo-eyes"))
+    view._last_move = 0.0
+    clock = 0.0
+    for _ in range(400):          # 4 s of stillness in 10 ms steps
+        clock += 0.01
+        view._update_mood(clock, 0.01)
+    check(view.sleeping, "C3: the eyes never dozed off")
+    check(abs(view.lid - EyesView.SLEEP_LID) < 0.05,
+          f"C3: the droop settled at {view.lid:.2f}")
+    view._last_move = clock
+    for _ in range(20):           # 200 ms of movement
+        clock += 0.01
+        view._update_mood(clock, 0.01)
+    check(not view.sleeping and view.lid < 0.06,
+          f"C3: waking took longer than 200 ms (lid {view.lid:.2f})")
+
+    # C4: reduced_motion must keep the eyes still on a click.
+    config = Config(reduced_motion=True)
+    view = EyesView(config, build_palette(config), HyprCursor(),
+                    WindowTracker("neo-eyes"))
+    view.squint()
+    check(view.squint_level == 0.0, "C4: squint ignored reduced_motion")
+
+    # reduced_motion stops blinks as well as fades and squints (N10).
+    config = Config(reduced_motion=True)
+    view = EyesView(config, build_palette(config), HyprCursor(),
+                    WindowTracker("neo-eyes"))
+    view.width, view.height = 360.0, 170.0
+    view._next_blink = 0.0
+    for step in range(20):
+        view.tick(1000.0 + step * 0.05, 0.05)
+        check(view.openness == 1.0, "N10: reduced_motion still blinks")
+        if view.openness != 1.0:
+            break
+
+    # The cached blink path must paint the same shape as the slow path, so
+    # a blink can be cheap without looking different (N5).
+    def painted_box(kind: str, offset: float) -> tuple:
+        # The soft shadow squashes with the eye in the fast path but is
+        # redrawn smaller in the slow path, so compare the eye itself.
+        config = Config(theme="mono", shadow=False)
+        view = EyesView(config, build_palette(config), HyprCursor(),
+                        WindowTracker("neo-eyes"))
+        view.width, view.height = 360.0, 170.0
+        view.look = [(0.0, 0.0), (0.0, 0.0)]
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 360, 170)
+        context = cairo.Context(surface)
+        if kind == "blink":
+            view.openness = offset
+            view.draw(None, context, 360, 170)
+        else:
+            expression = Expression(openness=offset, lid=0.0,
+                                    pupil=config.pupil, tilt=0.0)
+            for index, shape in enumerate(view.shapes()):
+                view._draw_eye(context, shape, view.look[index], expression)
+        surface.flush()
+        data = surface.get_data()
+        stride = surface.get_stride()
+        box = None
+        for y in range(170):
+            row = data[y * stride:(y + 1) * stride]
+            for x in range(360):
+                if row[4 * x + 3]:
+                    box = (x, y, x, y) if box is None else (
+                        min(box[0], x), min(box[1], y),
+                        max(box[2], x), max(box[3], y))
+        return box
+
+    for k in (0.5, 0.2):
+        fast, slow = painted_box("blink", k), painted_box("slow", k)
+        check(fast is not None and slow is not None,
+              f"N5: nothing was painted at openness {k}")
+        if fast and slow:
+            check(max(abs(a - b) for a, b in zip(fast, slow)) <= 3,
+                  f"N5: the cached blink path diverges at {k}: {fast} vs {slow}")
+
+    # A fullscreen surface holds the eyes, not the output (N7), and the
+    # compositor centres it, so the cut must be symmetric.
+    config = Config(theme="mono", mode="fullscreen")
+    view = EyesView(config, build_palette(config), HyprCursor(),
+                    WindowTracker("neo-eyes"))
+    surface_w, surface_h = view.fit_to_area(1536.0, 838.0)
+    check(surface_w < 900 and surface_h < 360,
+          f"N7: the fullscreen surface is still {surface_w}x{surface_h}")
+    left, right = view.shapes()
+    check(abs((left.cx + right.cx) / 2.0 - 768.0) < 1.0,
+          "fullscreen: the pair is not centred on the output")
+    check(abs(view.origin[0] - (1536.0 - view.origin[0] - surface_w)) <= 1.0,
+          f"fullscreen: the cut {view.origin[0]}+{surface_w} is not symmetric")
+
+    # N7: the cached backdrop is the eyes, not the output.
+    config = Config(theme="mono", mode="fullscreen")
+    view = EyesView(config, build_palette(config), HyprCursor(),
+                    WindowTracker("neo-eyes"))
+    view.width, view.height = 1536.0, 838.0
+    view.draw(None, cairo.Context(
+        cairo.ImageSurface(cairo.FORMAT_ARGB32, 16, 16)), 1536, 838)
+    box = view._backdrop_box
+    check(box[2] < 1000 and box[3] < 400,
+          f"N7: the backdrop covers {box[2]}x{box[3]} of 1536x838")
+
+    # The new keys bound their inputs.
+    check(_coerce("sleep_after", "-5") == 0
+          and _coerce("sleep_after", "99999") == 7200
+          and _coerce("reactive", "off") is False,
+          "config: sleep_after / reactive did not coerce")
+
+
     total = len(failures)
     for message in failures:
         print(f"FAIL {message}", file=stream)
@@ -1794,6 +2154,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--blink", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--wander", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--shadow", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--sleep-after", dest="sleep_after", type=int,
+                        help="seconds of stillness before dozing (0 = never)")
+    parser.add_argument("--reactive", action=argparse.BooleanOptionalAction,
+                        default=None, help="squint when the eyes are clicked")
     parser.add_argument("--click-through", action=argparse.BooleanOptionalAction,
                         default=None, dest="click_through")
     parser.add_argument("--init-config", action="store_true",
@@ -1850,7 +2214,7 @@ def main(argv: list[str]) -> int:
     for key in ("theme", "accent", "size", "eye_ratio", "spread", "pupil",
                 "max_eye", "position", "margin", "fps", "opacity", "monitor",
                 "blink", "wander", "shadow", "click_through", "mode",
-                "interactive", "reduced_motion"):
+                "interactive", "reduced_motion", "sleep_after", "reactive"):
         value = getattr(arguments, key)
         if value is None:
             continue
