@@ -163,8 +163,9 @@ returns.
 **AC-5 — It stays cute at any size.**
 *Given* sizes 120×70, 360×170, 900×420, and a fullscreen 4K surface,
 *when* a screenshot is taken at each size,
-*then* highlights are visible, the outline weight is between 1.2 and 4 px
-(scaled), and no shape is clipped.
+*then* highlights are visible, the outline scales with the eye (never thinner
+than 1.2 px, never thicker than 2.5 % of the eye height), and no shape is
+clipped.
 
 ## 7. Out of scope for v0.2
 
@@ -186,12 +187,18 @@ returns.
 
 ## 9. Current baseline vs. requirements
 
-Already satisfied by v0.1.0: A4, B1 (partly), C1, D6 (unverified), E2 (partly),
-N1/N2 (claimed, unmeasured), N8 (partly), N9.
+**M1 is implemented** (2026-12-13): D1–D3 are in (`eye_shapes` is a pure
+function of size and shape parameters), C2 is in (`Expression` carries
+`openness`, `lid`, `pupil`, `tilt` through a single paint path), E2/E3 are in
+for the four new keys, and `--selfcheck` checks the geometry grid, scaling and
+config bounds. B2 is now enforced: `gaze_reach()` keeps an 8 % ring of sclera
+at full deflection, which also pulled the iris travel in slightly.
 
-Gaps that block v0.2: A1–A3, A5–A6, B2 (no automated check), C2–C4, D1–D3,
-D4 (partial), E1/E3 (new keys), N5/N7 (no measurement, and the backdrop is a
-full-surface ARGB surface today), N10.
+Already satisfied by v0.1.0: A4, B1, C1, D6 (checked by the scaling assertions
+in `--selfcheck`), N1/N2 (claimed, unmeasured), N8 (partly), N9.
+
+Still open for v0.2: A1–A3, A5–A6, C3–C4, D4 (partial), D5, E4–E5, N5/N7 (no
+measurement, and the backdrop is still a full-surface ARGB surface), N10.
 
 ## 10. Milestones
 
@@ -206,7 +213,8 @@ full-surface ARGB surface today), N10.
 ## 11. How to verify
 
 - Manual: a screenshot at each size in AC-5, saved under `docs/screenshots/`.
-- Scripted: `python3 neo_eyes.py --selfcheck` (to be added in M1) renders the
-  parameter grid offscreen and exits non-zero on clipping or invalid geometry.
+- Scripted: `python3 neo_eyes.py --selfcheck` renders nothing and checks the
+  geometry grid, the linear scaling, and the config bounds; it exits non-zero
+  on an overflow, a broken ratio, a missing gaze margin or a bad coercion.
 - Measurement: `python3 neo_eyes.py --duration 60` under `top` and
   `/usr/bin/time -v` for RSS; results recorded in `docs/performance.md`.

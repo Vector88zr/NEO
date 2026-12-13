@@ -11,6 +11,15 @@ accent = ""
 # Window size in logical pixels.
 size = "360x170"
 
+# Eye shape (see docs/requirements.md, D1-D3).  eye_ratio is width/height of
+# one eye, spread is the gap between the eyes as a fraction of the width,
+# pupil is the pupil radius over the iris radius, and max_eye caps the eye
+# height in pixels (0 = no limit; fullscreen picks its own limit).
+eye_ratio = 1.28
+spread = 0.08
+pupil = 0.44
+max_eye = 0
+
 # Where the eyes sit: "top", "center" or "bottom".
 position = "top"
 
