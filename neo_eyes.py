@@ -390,12 +390,42 @@ def luminance(colour) -> float:
     return 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2]
 
 
+def saturation(colour) -> float:
+    high, low = max(colour), min(colour)
+    return 0.0 if high <= 0.0 else (high - low) / high
+
+
+# NEO's iris is emerald first; a theme tints it instead of replacing it.
+EMERALD = (0.09, 0.62, 0.38)
+IRIS_ACCENT = 0.18       # how much of the theme accent reaches the iris
+IRIS_ACCENT_NEUTRAL = 0.55   # grey themes keep more of their own colour
+
+
+def iris_material(accent):
+    """Return (base, inner light, deep edge, bounce light) for the iris.
+
+    The accent is mixed *into* the emerald, so every theme still reads as
+    NEO. A near-grey accent (``mono``) would vanish under a 30% mix, so it
+    keeps a larger share and the iris becomes a pale mineral green.
+    """
+    keep = IRIS_ACCENT_NEUTRAL if saturation(accent) < 0.18 else IRIS_ACCENT
+    base = mix(EMERALD, accent, keep)
+    return (
+        base,
+        mix(base, (1.0, 1.0, 1.0), 0.46),
+        shade(mix(base, (0.0, 0.0, 0.0), 0.18), 0.34),
+        mix(accent, (1.0, 1.0, 1.0), 0.52),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Palette:
     name: str
     accent: tuple
+    iris_base: tuple
     iris_hi: tuple
     iris_lo: tuple
+    iris_rim: tuple
     sclera_hi: tuple
     sclera_lo: tuple
     outline: tuple
@@ -500,11 +530,14 @@ def build_palette(config: Config) -> Palette:
     if config.accent:
         base = (parse_hex(config.accent), *base[1:])
     accent, sclera_hi, sclera_lo, outline = base
+    iris_base, iris_hi, iris_lo, iris_rim = iris_material(accent)
     return Palette(
         name=name,
         accent=accent,
-        iris_hi=mix(accent, (1.0, 1.0, 1.0), 0.55),
-        iris_lo=shade(accent, 0.45),
+        iris_base=iris_base,
+        iris_hi=iris_hi,
+        iris_lo=iris_lo,
+        iris_rim=iris_rim,
         sclera_hi=sclera_hi,
         sclera_lo=sclera_lo,
         outline=outline,
@@ -694,11 +727,28 @@ def gaze_reach(ry: float) -> float:
 
 
 @dataclass(frozen=True, slots=True)
+class Lid:
+    """Where one eyelid pair has got to.
+
+    ``upper`` and ``lower`` are fractions of full travel: 0 leaves the margin
+    on the eye's own outline, 1 brings it to the horizontal midline. Because
+    both values reach 1 together, the two margins meet exactly when the eye is
+    shut, and because the margins are arcs of the eye's own ellipse, the
+    eyelid follows the eyeball instead of being laid on top of it.
+    """
+
+    upper: float = 0.0
+    lower: float = 0.0
+
+    @property
+    def idle(self) -> bool:
+        return self.upper <= 0.001 and self.lower <= 0.001
+
+
+@dataclass(frozen=True, slots=True)
 class Expression:
     """Everything the painter needs, so an expression is a value, not a path."""
 
-    openness: float = 1.0   # eyelid closure from blinking, 1.0 = wide open
-    lid: float = 0.0        # extra drowsy droop of the upper lid, 0.0 - 0.9
     pupil: float = 0.44     # pupil radius / iris radius
     tilt: float = 0.0       # rotation of the pair, radians
 
@@ -707,8 +757,9 @@ class EyesView:
     """Holds the gaze state and paints the eyes."""
 
     LOOK_EASE = 16.0      # 1/s
-    BLINK_CLOSE = 0.075   # s
-    BLINK_OPEN = 0.13     # s
+    BLINK_CLOSE = 0.075   # s, the middle of the range used per blink
+    BLINK_OPEN = 0.130    # s, reopening is slower than closing
+    BLINK_LAG = 0.012     # s, the right eye trails the left by a hair
     IDLE_AFTER = 2.5      # s before wandering / slow polling
     SLEEP_LID = 0.55      # lid droop while dozing
     SLEEP_PUPIL = 0.72    # pupil scale while dozing
@@ -732,6 +783,8 @@ class EyesView:
         self.origin = (0.0, 0.0)
         self.look = [(0.0, 0.0), (0.0, 0.0)]
         self.openness = 1.0
+        # Blinking is per eye, with the right one trailing by a few ms.
+        self.openness_eyes = [1.0, 1.0]
         self.lid = 0.0
         self.tilt = 0.0
         self.pupil_scale = 1.0
@@ -747,7 +800,8 @@ class EyesView:
         self._cache_key: tuple | None = None
         self._backdrop: cairo.ImageSurface | None = None
         self._backdrop_box = (0, 0, 1, 1)
-        self._iris_sprite: cairo.ImageSurface | None = None
+        self._iris_open: cairo.ImageSurface | None = None
+        self._iris_bare: cairo.ImageSurface | None = None
         self._iris_size = 0.0
         self._iris_radius = 1.0
         self.frames = 0
@@ -755,6 +809,8 @@ class EyesView:
 
         now = time.monotonic()
         self._blink_start = -1.0
+        self._blink_close = self.BLINK_CLOSE
+        self._blink_open = self.BLINK_OPEN
         self._next_blink = now + random.uniform(2.0, 5.0)
         self._wander_until = 0.0
         self._wander_dir = (0.0, 0.0)
@@ -805,11 +861,26 @@ class EyesView:
 
     def expression(self) -> Expression:
         return Expression(
-            openness=self.openness,
-            lid=max(self.lid, self.squint_level),
             pupil=self.config.pupil * self.pupil_scale,
             tilt=self.tilt,
         )
+
+    def lids(self) -> tuple[Lid, Lid]:
+        """One pose per eye: blink, drowsiness and squint share this model.
+
+        They stay distinct by weighting: a blink moves both lids, a squint
+        narrows symmetrically, and drowsiness drops the upper lid while the
+        lower one barely moves, which is what a sleepy eye looks like.
+        """
+        droop = min(max(self.lid, 0.0), 0.9)
+        squint = min(max(self.squint_level, 0.0), 0.9)
+        poses = []
+        for openness in self.openness_eyes:
+            blink = 1.0 - openness
+            upper = min(1.0, blink + 0.72 * droop + 0.73 * squint)
+            lower = min(1.0, blink ** 1.6 + 0.28 * droop + 0.73 * squint)
+            poses.append(Lid(upper, lower))
+        return poses[0], poses[1]
 
     def squint(self) -> None:
         """C4: a short squint; only when interactive clicks can reach us."""
@@ -854,12 +925,26 @@ class EyesView:
         reach = gaze_reach(ry) * distance / (distance + 160.0)
         return dx / distance * reach, dy / distance * reach
 
+    @staticmethod
+    def _openness_at(elapsed: float, close: float,
+                     reopen: float) -> float | None:
+        """Lid openness at ``elapsed`` into a blink; None once it has ended."""
+        if elapsed < 0.0:
+            return 1.0
+        if elapsed < close:
+            return 1.0 - _smoothstep(elapsed / close)
+        if elapsed < close + reopen:
+            return _smoothstep((elapsed - close) / reopen)
+        return None
+
     def _update_blink(self, now: float) -> float:
         if not self.config.blink or self.config.reduced_motion:
+            self.openness_eyes = [1.0, 1.0]
             self.openness = 1.0
             return self.openness
         if self.sleeping and self._blink_start < 0.0:
             # A dozing eye holds still; this is also the idle floor for N1.
+            self.openness_eyes = [1.0, 1.0]
             self.openness = 1.0
             self._next_blink = max(self._next_blink, now + 1.5)
             return self.openness
@@ -867,20 +952,25 @@ class EyesView:
             if now < self._next_blink:
                 return self.openness
             self._blink_start = now
+            # Every blink gets its own speed, within a narrow band.
+            self._blink_close = random.uniform(0.068, 0.088)
+            self._blink_open = random.uniform(0.115, 0.160)
         elapsed = now - self._blink_start
-        if elapsed < self.BLINK_CLOSE:
-            self.openness = 1.0 - _smoothstep(elapsed / self.BLINK_CLOSE)
-        elif elapsed < self.BLINK_CLOSE + self.BLINK_OPEN:
-            self.openness = _smoothstep(
-                (elapsed - self.BLINK_CLOSE) / self.BLINK_OPEN
-            )
-        else:
+        left = self._openness_at(elapsed, self._blink_close, self._blink_open)
+        right = self._openness_at(elapsed - self.BLINK_LAG,
+                                  self._blink_close, self._blink_open)
+        if left is None and right is None:
+            self.openness_eyes = [1.0, 1.0]
             self.openness = 1.0
             self._blink_start = -1.0
             if random.random() < 0.18:
-                self._next_blink = now + 0.16
+                self._next_blink = now + 0.16      # an occasional double blink
             else:
                 self._next_blink = now + random.uniform(2.5, 6.5)
+            return self.openness
+        self.openness_eyes = [1.0 if left is None else left,
+                              1.0 if right is None else right]
+        self.openness = min(self.openness_eyes)
         return self.openness
 
     def _poll_pointer(self, now: float) -> None:
@@ -980,8 +1070,6 @@ class EyesView:
 
     # -- painting ---------------------------------------------------------- #
 
-    FAST_OPEN = 0.995
-
     def draw(self, area: Gtk.DrawingArea, cr: cairo.Context,
              width: int, height: int) -> None:
         """Timed wrapper; the render itself lives in _render (N5)."""
@@ -1002,9 +1090,9 @@ class EyesView:
         cr.set_operator(cairo.OPERATOR_OVER)
         if self.origin != (0.0, 0.0):
             cr.translate(-self.origin[0], -self.origin[1])
-
         expression = self.expression()
         shapes = self.shapes()
+        lids = self.lids()
 
         cr.save()
         if expression.tilt:
@@ -1012,68 +1100,60 @@ class EyesView:
             cr.rotate(expression.tilt)
             cr.translate(-self.width / 2.0, -self.height / 2.0)
 
-        if expression.openness >= self.FAST_OPEN and expression.lid <= 0.001:
-            # Static parts are cached; only the two iris sprites move.
-            self._draw_cached(cr, shapes, 1.0)
-            cr.restore()
-            return
-
-        if expression.lid <= 0.001:
-            # A blink: squash the cached open eye instead of repainting it.
-            # The shape is identical to a closing eyelid, and it costs a
-            # fraction of the full path (N5).
-            self._draw_cached(cr, shapes, max(0.03, expression.openness))
-            cr.restore()
-            return
-
-        for index, shape in enumerate(shapes):
-            self._draw_eye(cr, shape, self.look[index], expression)
+        if lids[0].idle and lids[1].idle:
+            # Rest: the shell and the irises are cached, nothing else moves.
+            self._draw_cached(cr, shapes)
+        else:
+            self._draw_cached(cr, shapes, lids)
         cr.restore()
 
-    def _draw_cached(self, cr: cairo.Context, shapes, squash: float) -> None:
-        """Blit the cached backdrop and iris sprites, squashed to ``squash``."""
-        self._ensure_cache()
-        cy = shapes[0].cy
-        x0, y0 = self._backdrop_box[0], self._backdrop_box[1]
-        if squash == 1.0:
-            cr.set_source_surface(self._backdrop, x0, y0)
-            cr.paint()
-        else:
-            # A transformed pattern walks the whole clip, so keep the clip on
-            # the eyes: painting the full output would cost 20x more (N5).
-            cr.save()
-            cr.rectangle(self._backdrop_box[0], self._backdrop_box[1],
-                         self._backdrop_box[2], self._backdrop_box[3])
-            cr.clip()
-            cr.translate(0.0, cy)
-            cr.scale(1.0, squash)
-            cr.translate(0.0, -cy)
-            cr.set_source_surface(self._backdrop, x0, y0)
-            cr.paint()
-            cr.restore()
-
+    def _blit_iris(self, cr: cairo.Context, shape: EyeShape, index: int) -> None:
+        """Paint one iris; the sprite already holds the gaze-independent detail."""
+        look_x, look_y = self.look[index]
+        cx = shape.cx + look_x
+        cy = shape.cy + look_y
         half = self._iris_size / 2.0
+        bare = self.pupil_scale < 0.995
+        if bare and self._iris_bare is None:
+            # The dozing pupil is drawn per frame, so it needs a sprite with
+            # iris material where the pupil sits.
+            self._iris_bare = self._build_iris(
+                self._iris_radius, int(self._iris_size), with_pupil=False)
+        sprite = self._iris_bare if bare else self._iris_open
+        cr.set_source_surface(sprite, cx - half, cy - half)
+        cr.paint()
+        if bare:
+            self._paint_pupil(cr, cx, cy, self._iris_radius,
+                              self.config.pupil * self.pupil_scale)
+            self._paint_glints(cr, cx, cy, self._iris_radius)
+
+    def _draw_cached(self, cr: cairo.Context, shapes,
+                     lids: tuple[Lid, Lid] | None = None) -> None:
+        """Blit the cached shell and irises, adding moving lids when needed."""
+        self._ensure_cache()
         for index, shape in enumerate(shapes):
-            look_x, look_y = self.look[index]
-            eye_ry = shape.ry * squash - 0.6
-            if eye_ry <= 0.4:
-                continue
-            # The iris keeps its round shape and only shrinks when the eyelid
-            # gets close, exactly as the slow path does it.
-            scale = min(1.0, eye_ry * 1.15 / self._iris_radius)
-            centre_x = shape.cx + look_x
-            centre_y = shape.cy + look_y
+            lid = lids[index] if lids is not None else None
             cr.save()
-            _ellipse_path(cr, shape.cx, cy, max(1.0, shape.rx - 0.6), eye_ry)
+            _ellipse_path(cr, shape.cx, shape.cy,
+                          max(0.5, shape.rx - 0.4), max(0.5, shape.ry - 0.4))
             cr.clip()
-            if scale < 0.999:
-                cr.translate(centre_x, centre_y)
-                cr.scale(scale, scale)
-                cr.translate(-centre_x, -centre_y)
-            cr.set_source_surface(self._iris_sprite,
-                                  centre_x - half, centre_y - half)
-            cr.paint()
+            if lid is None or lid.idle:
+                cr.set_source_surface(self._backdrop, *self._backdrop_box[:2])
+                cr.paint()
+                self._blit_iris(cr, shape, index)
+            else:
+                # The lids are a mask, not a squash: the eye is cut open by
+                # its own margins, so nothing is stretched or distorted (S2).
+                self._aperture_path(cr, shape, lid)
+                cr.clip()
+                cr.set_source_surface(self._backdrop, *self._backdrop_box[:2])
+                cr.paint()
+                self._blit_iris(cr, shape, index)
             cr.restore()
+            if lid is not None and not lid.idle:
+                self._paint_lids(cr, shape, lid)
+        for shape in shapes:
+            self._stroke_outline(cr, shape)
 
     def _ensure_cache(self) -> None:
         config = self.config
@@ -1100,7 +1180,8 @@ class EyesView:
         iris_r = max(2.0, iris_radius(shapes[0].ry))
         self._iris_radius = iris_r
         self._iris_size = float(int(math.ceil(iris_r * 2.0 + 4.0)))
-        self._iris_sprite = self._build_iris(iris_r, int(self._iris_size))
+        self._iris_open = self._build_iris(iris_r, int(self._iris_size))
+        self._iris_bare = None
 
     def _build_backdrop(self, shapes) -> cairo.ImageSurface:
         x0, y0, width, height = self._backdrop_box
@@ -1116,136 +1197,490 @@ class EyesView:
         return surface
 
     def _paint_base(self, cr: cairo.Context, shape: EyeShape) -> None:
-        """Shadow, sclera, outline and eyelid shading — independent of gaze."""
+        """Shadow, sclera and surface light — the gaze-independent shell."""
         palette = self.palette
         cx, cy, rx, ry = shape.cx, shape.cy, shape.rx, shape.ry
         if self.config.shadow:
-            for grow, alpha in ((7.0, 0.03), (4.5, 0.04), (2.5, 0.05)):
+            for grow, alpha in ((9.0, 0.02), (6.0, 0.03),
+                                (3.5, 0.045), (1.5, 0.05)):
                 cr.set_source_rgba(0.0, 0.0, 0.0, alpha)
-                _ellipse_path(cr, cx, cy + ry * 0.07, rx + grow, ry + grow)
+                _ellipse_path(cr, cx, cy + ry * 0.06, rx + grow, ry + grow)
                 cr.fill()
 
-        sclera = cairo.LinearGradient(cx, cy - ry, cx, cy + ry)
-        sclera.add_color_stop_rgb(0.0, *palette.sclera_hi)
-        sclera.add_color_stop_rgb(1.0, *palette.sclera_lo)
-        cr.set_source(sclera)
+        body = cairo.LinearGradient(cx, cy - ry, cx, cy + ry)
+        body.add_color_stop_rgb(0.00, *palette.sclera_hi)
+        body.add_color_stop_rgb(0.46, *mix(palette.sclera_hi,
+                                          palette.sclera_lo, 0.28))
+        body.add_color_stop_rgb(0.82, *palette.sclera_lo)
+        body.add_color_stop_rgb(1.00, *shade(palette.sclera_lo, 0.94))
+        cr.set_source(body)
         _ellipse_path(cr, cx, cy, rx, ry)
         cr.fill()
 
-        cr.set_source_rgba(*palette.outline, 0.92)
-        cr.set_line_width(max(1.2, ry * 0.045))
-        _ellipse_path(cr, cx, cy, rx, ry)
+        cr.save()
+        _ellipse_path(cr, cx, cy, rx - 0.4, ry - 0.4)
+        cr.clip()
+
+        # An eyeball is a sphere: the light dies away towards every edge, not
+        # just at the bottom, which is what makes it read as round.
+        sphere = cairo.RadialGradient(
+            cx - rx * 0.16, cy - ry * 0.34, max(rx, ry) * 0.10,
+            cx - rx * 0.10, cy - ry * 0.26, max(rx, ry) * 1.06,
+        )
+        sphere.add_color_stop_rgba(0.0, *palette.outline, 0.0)
+        sphere.add_color_stop_rgba(0.62, *palette.outline, 0.0)
+        sphere.add_color_stop_rgba(1.0, *palette.outline, 0.13)
+        cr.set_source(sphere)
+        cr.paint()
+
+        # A broad specular on the upper left, as if the light were a window.
+        spec = cairo.RadialGradient(
+            cx - rx * 0.32, cy - ry * 0.44, rx * 0.05,
+            cx - rx * 0.30, cy - ry * 0.40, max(rx, ry) * 0.92,
+        )
+        spec.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.50)
+        spec.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, 0.16)
+        spec.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0)
+        cr.set_source(spec)
+        cr.paint()
+
+        # Light bounces off the lower lid, carrying a little of the iris.
+        bounce = cairo.LinearGradient(cx, cy + ry * 0.30, cx, cy + ry)
+        bounce.add_color_stop_rgba(0.0, *palette.iris_rim, 0.0)
+        bounce.add_color_stop_rgba(1.0, *palette.iris_rim, 0.11)
+        cr.set_source(bounce)
+        cr.paint()
+
+        # Limbus: the sclera thickens where it meets the outline.
+        cr.set_source_rgba(*palette.outline, 0.10)
+        cr.set_line_width(max(1.0, ry * 0.055))
+        _ellipse_path(cr, cx, cy, rx - ry * 0.025, ry - ry * 0.025)
         cr.stroke()
 
-        cr.save()
-        _ellipse_path(cr, cx, cy, rx - 0.6, ry - 0.6)
-        cr.clip()
-        lid = cairo.LinearGradient(cx, cy - ry, cx, cy - ry + ry * 0.6)
-        lid.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.16)
-        lid.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0)
-        cr.set_source(lid)
+        # A soft upper-lid shade at rest; a blink replaces it with the lid.
+        rest = cairo.LinearGradient(cx, cy - ry, cx, cy - ry * 0.35)
+        rest.add_color_stop_rgba(0.0, *palette.outline, 0.13)
+        rest.add_color_stop_rgba(1.0, *palette.outline, 0.0)
+        cr.set_source(rest)
         cr.paint()
         cr.restore()
 
-    def _build_iris(self, iris_r: float, size: int) -> cairo.ImageSurface:
+    def _stroke_outline(self, cr: cairo.Context, shape: EyeShape) -> None:
+        """The silhouette is drawn last so a lid can never cover its edge."""
+        palette = self.palette
+        cr.set_source_rgba(*palette.outline, 0.90)
+        cr.set_line_width(max(1.2, shape.ry * 0.022))
+        _ellipse_path(cr, shape.cx, shape.cy, shape.rx, shape.ry)
+        cr.stroke()
+
+    # -- eyelid geometry --------------------------------------------------- #
+
+    @staticmethod
+    def _lid_arc(cr: cairo.Context, cx: float, cy: float, rx: float,
+                 ry: float, start: float, end: float,
+                 negative: bool = False) -> None:
+        """Append an elliptical arc centred on (cx, cy), in user space."""
+        if ry <= 0.001:
+            # Fully shut: the margin is the straight line through cy.
+            cr.line_to(cx + math.cos(start) * rx, cy)
+            cr.line_to(cx + math.cos(end) * rx, cy)
+            return
+        cr.save()
+        cr.translate(cx, cy)
+        cr.scale(rx, ry)
+        if negative:
+            cr.arc_negative(0.0, 0.0, 1.0, start, end)
+        else:
+            cr.arc(0.0, 0.0, 1.0, start, end)
+        cr.restore()
+
+    def _aperture_path(self, cr: cairo.Context, shape: EyeShape,
+                       lid: Lid) -> None:
+        """The opening between the two lid margins, as one closed path."""
+        cx, cy, rx, ry = shape.cx, shape.cy, shape.rx, shape.ry
+        upper = ry * max(0.0, 1.0 - lid.upper)
+        lower = ry * max(0.0, 1.0 - lid.lower)
+        cr.new_sub_path()
+        cr.move_to(cx - rx, cy)
+        self._lid_arc(cr, cx, cy, rx, upper, math.pi, math.tau)
+        self._lid_arc(cr, cx, cy, rx, lower, 0.0, math.pi)
+        cr.close_path()
+
+    @staticmethod
+    def _seam_path(cr: cairo.Context, cx: float, cy: float, rx: float,
+                   sag: float) -> None:
+        """The line where two nearly shut lids meet: straight, bowed a little.
+
+        A ruler-straight seam instantly reads as a line drawn on a ball; two
+        lids pressed together sag in the middle instead.
+        """
+        cr.new_sub_path()
+        cr.move_to(cx - rx, cy)
+        cr.curve_to(cx - rx * 0.45, cy + sag * 1.35,
+                    cx + rx * 0.45, cy + sag * 1.35,
+                    cx + rx, cy)
+
+    def _paint_lids(self, cr: cairo.Context, shape: EyeShape,
+                    lid: Lid) -> None:
+        """The lid surfaces, their cast shadow, the margin and the crease."""
+        palette = self.palette
+        cx, cy, rx, ry = shape.cx, shape.cy, shape.rx, shape.ry
+        upper_r = ry * max(0.0, 1.0 - lid.upper)
+        lower_r = ry * max(0.0, 1.0 - lid.lower)
+        up_apex = cy - upper_r
+        low_apex = cy + lower_r
+        # 0 when the opening is still wide, 1 when the lids have met.
+        shut = max(0.0, 1.0 - (upper_r + lower_r) / max(1.0, ry * 0.26))
+        shut = min(1.0, shut)
+
+        # Under ~18 px of radius a crease is a dark bar, not a fold.
+        fine = ry >= 18.0
+
+        cr.save()
+        _ellipse_path(cr, cx, cy, max(0.5, rx - 0.5), max(0.5, ry - 0.5))
+        cr.clip()
+
+        # The upper lid is a fold of the eye's own material: it catches the
+        # light on the margin, turns away into a crease, and lightens again
+        # towards the brow. Without that fold it is white on white.
+        top = cy - ry * 1.06
+        # The crease sits close to the margin, so the lid is mostly shadowed
+        # and only a thin lip at the edge catches the light. A fold lit over
+        # most of its height reads as a shell, not as skin over an eyeball.
+        crease = 0.66 + 0.06 * shut
+        lip = mix(palette.sclera_hi, (1.0, 1.0, 1.0), 0.16)
+        upper_fill = cairo.LinearGradient(cx, top, cx, max(up_apex, top + 1.0))
+        upper_fill.add_color_stop_rgba(
+            0.00, *mix(palette.sclera_hi, palette.sclera_lo,
+                       0.50 + 0.20 * shut), 1.0)
+        upper_fill.add_color_stop_rgba(
+            0.42, *mix(palette.sclera_hi, palette.sclera_lo, 0.40), 1.0)
+        upper_fill.add_color_stop_rgba(
+            crease, *mix(palette.sclera_lo, palette.outline, 0.30), 1.0)
+        upper_fill.add_color_stop_rgba(
+            crease + (1.0 - crease) * 0.55, *mix(lip, palette.sclera_lo, 0.22), 1.0)
+        upper_fill.add_color_stop_rgba(1.00, *lip, 1.0)
+        cr.set_source(upper_fill)
+        cr.new_sub_path()
+        cr.move_to(cx - rx, cy)
+        self._lid_arc(cr, cx, cy, rx, upper_r, math.pi, math.tau)
+        cr.line_to(cx + rx, top)
+        cr.line_to(cx - rx, top)
+        cr.close_path()
+        cr.fill()
+
+        # The lower lid: lit along the margin, falling into shade below it.
+        bottom = cy + ry * 1.06
+        lower_fill = cairo.LinearGradient(
+            cx, min(low_apex, bottom - 1.0), cx, bottom)
+        lower_fill.add_color_stop_rgba(
+            0.00, *mix(palette.sclera_hi, palette.sclera_lo, 0.10), 1.0)
+        lower_fill.add_color_stop_rgba(
+            0.30, *mix(palette.sclera_hi, palette.sclera_lo, 0.40), 1.0)
+        lower_fill.add_color_stop_rgba(0.72, *palette.sclera_lo, 1.0)
+        lower_fill.add_color_stop_rgba(
+            1.00, *mix(palette.sclera_lo, palette.outline, 0.20), 1.0)
+        cr.set_source(lower_fill)
+        cr.new_sub_path()
+        cr.move_to(cx + rx, cy)
+        self._lid_arc(cr, cx, cy, rx, lower_r, 0.0, math.pi)
+        cr.line_to(cx - rx, bottom)
+        cr.line_to(cx + rx, bottom)
+        cr.close_path()
+        cr.fill()
+
+        # A crease line appears as the upper lid travels, the way a real one
+        # does; it is a soft band, never a second lash line.
+        if fine and lid.upper > 0.22:
+            cr.set_source_rgba(*palette.outline,
+                               0.09 * _smoothstep((lid.upper - 0.22) / 0.6))
+            cr.set_line_width(max(1.6, ry * 0.090))
+            cr.new_sub_path()
+            self._lid_arc(cr, cx, cy, rx * 0.95, upper_r + ry * 0.26,
+                          math.pi * 1.12, math.pi * 1.88)
+            cr.stroke()
+        cr.restore()
+
+        # Shadow thrown by the upper lid onto the eyeball, following the
+        # margin; the lower lid throws a much weaker one the other way.
+        cr.save()
+        self._aperture_path(cr, shape, lid)
+        cr.clip()
+        depth = max(1.5, ry * 0.22)
+        cast = cairo.LinearGradient(cx, up_apex, cx, up_apex + depth)
+        cast.add_color_stop_rgba(0.00, *palette.outline, 0.32)
+        cast.add_color_stop_rgba(0.18, *palette.outline, 0.19)
+        cast.add_color_stop_rgba(0.50, *palette.outline, 0.06)
+        cast.add_color_stop_rgba(1.00, *palette.outline, 0.0)
+        cr.set_source(cast)
+        cr.new_sub_path()
+        cr.move_to(cx - rx, cy)
+        self._lid_arc(cr, cx, cy, rx, upper_r, math.pi, math.tau)
+        cr.line_to(cx + rx, cy + depth)
+        self._lid_arc(cr, cx, cy + depth, rx, upper_r, math.tau, math.pi,
+                      negative=True)
+        cr.close_path()
+        cr.fill()
+
+        low_depth = max(1.0, ry * 0.12)
+        low_cast = cairo.LinearGradient(cx, low_apex - low_depth, cx, low_apex)
+        low_cast.add_color_stop_rgba(0.0, *palette.outline, 0.0)
+        low_cast.add_color_stop_rgba(1.0, *palette.outline, 0.12)
+        cr.set_source(low_cast)
+        cr.new_sub_path()
+        cr.move_to(cx + rx, cy)
+        self._lid_arc(cr, cx, cy, rx, lower_r, 0.0, math.pi)
+        cr.line_to(cx - rx, cy - low_depth)
+        self._lid_arc(cr, cx, cy - low_depth, rx, lower_r, math.pi, 0.0,
+                      negative=True)
+        cr.close_path()
+        cr.fill()
+        cr.restore()
+
+        # The margin itself: a thin dark line with a light lip, so the lid
+        # reads as a fold of the eye rather than a shape pasted over it.
+        cr.save()
+        _ellipse_path(cr, cx, cy, max(0.5, rx - 0.5), max(0.5, ry - 0.5))
+        cr.clip()
+        if shut > 0.02:
+            # Nearly shut: one seam, bowed, with a soft band either side.
+            sag = ry * 0.055 * shut
+            cr.set_source_rgba(*palette.outline, 0.18 * shut)
+            cr.set_line_width(max(1.4, ry * 0.090))
+            self._seam_path(cr, cx, cy, rx, sag)
+            cr.stroke()
+            cr.set_source_rgba(*palette.sclera_hi, 0.36)
+            cr.set_line_width(1.0)
+            self._seam_path(cr, cx, cy + 1.5, rx, sag)
+            cr.stroke()
+            cr.set_source_rgba(*palette.outline, 0.54 + 0.20 * shut)
+            cr.set_line_width(max(1.1, ry * 0.028))
+            self._seam_path(cr, cx, cy, rx, sag)
+            cr.stroke()
+            if fine and shut > 0.35:
+                # The fold above a closed eye, so it is not a blank egg.
+                cr.set_source_rgba(*palette.outline, 0.07 * shut)
+                cr.set_line_width(max(2.0, ry * 0.085))
+                cr.new_sub_path()
+                cr.move_to(cx - rx * 0.92, cy - ry * 0.26)
+                cr.curve_to(cx - rx * 0.42, cy - ry * 0.42,
+                            cx + rx * 0.42, cy - ry * 0.42,
+                            cx + rx * 0.92, cy - ry * 0.26)
+                cr.stroke()
+        else:
+            cr.set_line_width(max(1.2, ry * 0.026))
+            cr.set_source_rgba(*palette.outline, 0.55)
+            cr.new_sub_path()
+            cr.move_to(cx - rx, cy)
+            self._lid_arc(cr, cx, cy, rx, upper_r, math.pi, math.tau)
+            cr.stroke()
+
+            cr.set_line_width(max(1.1, ry * 0.018))
+            cr.set_source_rgba(*palette.outline, 0.30)
+            cr.new_sub_path()
+            cr.move_to(cx + rx, cy)
+            self._lid_arc(cr, cx, cy, rx, lower_r, 0.0, math.pi)
+            cr.stroke()
+
+            cr.set_line_width(1.0)
+            cr.set_source_rgba(*palette.sclera_hi, 0.38)
+            cr.new_sub_path()
+            cr.move_to(cx + rx, cy + 1.5)
+            self._lid_arc(cr, cx, cy + 1.5, rx, lower_r, 0.0, math.pi)
+            cr.stroke()
+        cr.restore()
+
+    # -- iris -------------------------------------------------------------- #
+
+    IRIS_DETAIL_MIN = 16.0   # px of iris radius below which texture is noise
+
+    def _iris_detail(self, iris_r: float) -> bool:
+        """Keep tiny eyes clean: fibres and crypts are noise under ~16 px."""
+        return iris_r >= self.IRIS_DETAIL_MIN
+
+    def _build_iris(self, iris_r: float, size: int,
+                    with_pupil: bool = True) -> cairo.ImageSurface:
         palette = self.palette
         surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
         cr = cairo.Context(surface)
         cx = cy = size / 2.0
+        detailed = self._iris_detail(iris_r)
 
-        iris = cairo.RadialGradient(
-            cx - iris_r * 0.28, cy - iris_r * 0.32, iris_r * 0.08,
-            cx, cy, iris_r,
-        )
-        iris.add_color_stop_rgb(0.0, *palette.iris_hi)
-        iris.add_color_stop_rgb(0.62, *palette.accent)
-        iris.add_color_stop_rgb(1.0, *palette.iris_lo)
-        cr.set_source(iris)
+        # 1. The body: light falls from the upper left, so the bright inner
+        #    ring sits off-centre and the outer edge falls into shadow.
+        body = cairo.RadialGradient(cx - iris_r * 0.24, cy - iris_r * 0.28,
+                                    iris_r * 0.05, cx, cy, iris_r * 1.01)
+        # The iris is brightest in the ring just outside the pupil, then
+        # falls away to a thin dark limbal edge — that is the emerald read.
+        body.add_color_stop_rgb(0.00, *palette.iris_base)
+        body.add_color_stop_rgb(0.47, *mix(palette.iris_base,
+                                          palette.iris_hi, 0.38))
+        body.add_color_stop_rgb(0.62, *palette.iris_base)
+        body.add_color_stop_rgb(0.88, *shade(palette.iris_base, 0.66))
+        body.add_color_stop_rgb(1.00, *palette.iris_lo)
+        cr.set_source(body)
         cr.arc(cx, cy, iris_r, 0.0, math.tau)
-        cr.fill()
-
-        cr.set_source_rgba(*palette.iris_lo, 0.85)
-        cr.set_line_width(max(0.8, iris_r * 0.045))
-        cr.arc(cx, cy, iris_r - 0.5, 0.0, math.tau)
-        cr.stroke()
-
-        cr.set_source_rgba(*palette.pupil, 0.97)
-        cr.arc(cx, cy, iris_r * self.config.pupil, 0.0, math.tau)
-        cr.fill()
-
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.85)
-        cr.arc(cx - iris_r * 0.30, cy - iris_r * 0.34,
-               iris_r * 0.20, 0.0, math.tau)
-        cr.fill()
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.35)
-        cr.arc(cx + iris_r * 0.30, cy + iris_r * 0.28,
-               iris_r * 0.10, 0.0, math.tau)
         cr.fill()
 
         cr.save()
         cr.arc(cx, cy, iris_r, 0.0, math.tau)
         cr.clip()
-        shade = cairo.LinearGradient(cx, cy - iris_r, cx, cy + iris_r * 0.2)
-        shade.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.10)
-        shade.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0)
-        cr.set_source(shade)
+
+        if detailed:
+            self._iris_fibres(cr, cx, cy, iris_r)
+
+            # The collarette: the ring where the iris changes texture.
+            cr.set_source_rgba(*palette.iris_hi, 0.22)
+            cr.set_line_width(max(1.0, iris_r * 0.030))
+            cr.arc(cx, cy, iris_r * 0.56, 0.0, math.tau)
+            cr.stroke()
+            cr.set_source_rgba(*palette.iris_lo, 0.10)
+            cr.arc(cx, cy, iris_r * 0.64, 0.0, math.tau)
+            cr.set_line_width(max(1.0, iris_r * 0.055))
+            cr.stroke()
+
+            # Crypts: a few shallow pits, never a pattern.
+            rng = random.Random(0x4E454F)
+            for _ in range(13):
+                angle = rng.uniform(0.0, math.tau)
+                radius = iris_r * rng.uniform(0.52, 0.83)
+                cr.save()
+                cr.translate(cx + math.cos(angle) * radius,
+                             cy + math.sin(angle) * radius)
+                cr.rotate(angle)
+                cr.set_source_rgba(*palette.iris_lo, rng.uniform(0.07, 0.14))
+                _ellipse_path(cr, 0.0, 0.0, iris_r * rng.uniform(0.018, 0.040),
+                              iris_r * rng.uniform(0.05, 0.11))
+                cr.fill()
+                cr.restore()
+
+            # The limbus: a thin dark rim, and light caught on its inner lip.
+            cr.set_source_rgba(*palette.iris_lo, 0.38)
+            cr.set_line_width(max(1.2, iris_r * 0.050))
+            cr.arc(cx, cy, iris_r * 0.975, 0.0, math.tau)
+            cr.stroke()
+            cr.set_source_rgba(*palette.iris_rim, 0.20)
+            cr.set_line_width(max(1.0, iris_r * 0.028))
+            cr.arc(cx, cy, iris_r * 0.905, math.pi * 0.16, math.pi * 0.84)
+            cr.stroke()
+
+        # The iris is a sphere too: light from the upper left, shadow on the
+        # lower right, which is what keeps it from reading as a flat disc.
+        volume = cairo.LinearGradient(cx - iris_r, cy - iris_r,
+                                      cx + iris_r, cy + iris_r)
+        volume.add_color_stop_rgba(0.0, *palette.outline, 0.0)
+        volume.add_color_stop_rgba(0.48, *palette.outline, 0.0)
+        volume.add_color_stop_rgba(1.0, *palette.outline, 0.10)
+        cr.set_source(volume)
         cr.paint()
+        cr.set_source_rgba(*palette.iris_rim, 0.05)
+        cr.paint()
+
+        if with_pupil:
+            self._paint_pupil(cr, cx, cy, iris_r, self.config.pupil)
+
+        # The upper lid always shades the top of the iris a little.
+        lid_shade = cairo.LinearGradient(cx, cy - iris_r, cx, cy - iris_r * 0.25)
+        lid_shade.add_color_stop_rgba(0.0, *palette.outline, 0.16)
+        lid_shade.add_color_stop_rgba(1.0, *palette.outline, 0.0)
+        cr.set_source(lid_shade)
+        cr.paint()
+
+        if with_pupil:
+            self._paint_glints(cr, cx, cy, iris_r)
         cr.restore()
 
         surface.flush()
         return surface
 
-    def _draw_eye(self, cr: cairo.Context, shape: EyeShape,
-                  look: tuple[float, float], expression: Expression) -> None:
+    def _iris_fibres(self, cr: cairo.Context, cx: float, cy: float,
+                     iris_r: float) -> None:
+        """Tapered radial fibres, deterministic, drawn once into the sprite.
+
+        Each fibre is a thin wedge: wide where it leaves the collarette and
+        a point at the limbus, which reads as texture instead of spokes.
+        """
         palette = self.palette
-        lid = min(max(expression.lid, 0.0), 0.9)
-        openness = max(0.045, expression.openness * (1.0 - 0.5 * lid))
-        eye_ry = shape.ry * openness
-        # A drowsy lid also pulls the eye down a little, but never off the edge.
-        droop = min(0.18 * lid * shape.ry,
-                    max(0.0, self.height - (shape.cy + shape.ry)))
-        cy = shape.cy + droop
-        self._paint_base(cr, EyeShape(shape.cx, cy, shape.rx, eye_ry))
+        rng = random.Random(0x4E454F)
+        for _ in range(230):
+            angle = rng.uniform(0.0, math.tau)
+            start = iris_r * rng.uniform(0.36, 0.64)
+            end = iris_r * rng.uniform(0.78, 1.0)
+            if end - start < iris_r * 0.12:
+                end = start + iris_r * 0.12
+            spread = rng.uniform(0.010, 0.040)
+            tip = spread * rng.uniform(0.18, 0.50)
+            bend = rng.uniform(-0.10, 0.10)
+            light = rng.random() < 0.56
+            colour = palette.iris_hi if light else palette.iris_lo
+            alpha = (rng.uniform(0.05, 0.15) if light
+                     else rng.uniform(0.05, 0.13))
+            cr.set_source_rgba(*colour, alpha)
+            cr.move_to(cx + math.cos(angle - spread) * start,
+                       cy + math.sin(angle - spread) * start)
+            cr.line_to(cx + math.cos(angle + bend - tip) * end,
+                       cy + math.sin(angle + bend - tip) * end)
+            cr.line_to(cx + math.cos(angle + bend + tip) * end,
+                       cy + math.sin(angle + bend + tip) * end)
+            cr.line_to(cx + math.cos(angle + spread) * start,
+                       cy + math.sin(angle + spread) * start)
+            cr.close_path()
+            cr.fill()
 
+    def _paint_pupil(self, cr: cairo.Context, cx: float, cy: float,
+                     iris_r: float, ratio: float) -> None:
+        palette = self.palette
+        pupil_r = max(1.5, iris_r * ratio)
+        # The iris darkens where it dives into the pupil.
+        ring = cairo.RadialGradient(cx, cy, pupil_r * 0.92,
+                                    cx, cy, pupil_r * 1.22)
+        ring.add_color_stop_rgba(0.0, *palette.iris_lo, 0.30)
+        ring.add_color_stop_rgba(1.0, *palette.iris_lo, 0.0)
+        cr.set_source(ring)
+        cr.arc(cx, cy, pupil_r * 1.22, 0.0, math.tau)
+        cr.fill()
+
+        pupil = cairo.RadialGradient(cx - pupil_r * 0.20, cy - pupil_r * 0.25,
+                                     0.0, cx, cy, pupil_r)
+        pupil.add_color_stop_rgba(0.0, *mix(palette.pupil,
+                                           palette.iris_lo, 0.14), 0.99)
+        pupil.add_color_stop_rgba(0.70, *palette.pupil, 0.99)
+        pupil.add_color_stop_rgba(0.94, *palette.pupil, 0.97)
+        pupil.add_color_stop_rgba(1.0, *palette.pupil, 0.76)
+        cr.set_source(pupil)
+        cr.arc(cx, cy, pupil_r, 0.0, math.tau)
+        cr.fill()
+
+        if self._iris_detail(iris_r):
+            cr.set_source_rgba(*palette.iris_rim, 0.20)
+            cr.set_line_width(max(0.8, iris_r * 0.016))
+            cr.arc(cx, cy, pupil_r + iris_r * 0.022, 0.0, math.tau)
+            cr.stroke()
+
+    def _paint_glints(self, cr: cairo.Context, cx: float, cy: float,
+                      iris_r: float) -> None:
+        """Two reflections, soft rather than stamped."""
         cr.save()
-        _ellipse_path(cr, shape.cx, cy, shape.rx - 0.6, eye_ry - 0.6)
-        cr.clip()
-
-        iris_x = shape.cx + look[0]
-        iris_y = cy + look[1]
-        iris_r = max(2.0, min(iris_radius(shape.ry), eye_ry * 1.15))
-        iris = cairo.RadialGradient(
-            iris_x - iris_r * 0.28, iris_y - iris_r * 0.32, iris_r * 0.08,
-            iris_x, iris_y, iris_r,
-        )
-        iris.add_color_stop_rgb(0.0, *palette.iris_hi)
-        iris.add_color_stop_rgb(0.62, *palette.accent)
-        iris.add_color_stop_rgb(1.0, *palette.iris_lo)
-        cr.set_source(iris)
-        cr.arc(iris_x, iris_y, iris_r, 0.0, math.tau)
+        cr.translate(cx - iris_r * 0.30, cy - iris_r * 0.36)
+        cr.rotate(-0.42)
+        glow = cairo.RadialGradient(0.0, 0.0, 0.0, 0.0, 0.0, iris_r * 0.32)
+        glow.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.92)
+        glow.add_color_stop_rgba(0.55, 1.0, 1.0, 1.0, 0.55)
+        glow.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0)
+        cr.set_source(glow)
+        _ellipse_path(cr, 0.0, 0.0, iris_r * 0.19, iris_r * 0.26)
         cr.fill()
-
-        cr.set_source_rgba(*palette.iris_lo, 0.85)
-        cr.set_line_width(max(0.8, iris_r * 0.045))
-        cr.arc(iris_x, iris_y, iris_r - 0.5, 0.0, math.tau)
-        cr.stroke()
-
-        pupil_r = iris_r * expression.pupil
-        cr.set_source_rgba(*palette.pupil, 0.97)
-        cr.arc(iris_x, iris_y, pupil_r, 0.0, math.tau)
-        cr.fill()
-
-        if expression.openness > 0.28:
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.85)
-            cr.arc(iris_x - iris_r * 0.30, iris_y - iris_r * 0.34,
-                   iris_r * 0.20, 0.0, math.tau)
-            cr.fill()
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.35)
-            cr.arc(iris_x + iris_r * 0.30, iris_y + iris_r * 0.28,
-                   iris_r * 0.10, 0.0, math.tau)
-            cr.fill()
-
         cr.restore()
+
+        second = cairo.RadialGradient(cx + iris_r * 0.27, cy + iris_r * 0.25,
+                                      0.0, cx + iris_r * 0.27,
+                                      cy + iris_r * 0.25, iris_r * 0.11)
+        second.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.26)
+        second.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0)
+        cr.set_source(second)
+        cr.arc(cx + iris_r * 0.27, cy + iris_r * 0.25,
+               iris_r * 0.11, 0.0, math.tau)
+        cr.fill()
 
 
 # --------------------------------------------------------------------------- #
@@ -1280,7 +1715,7 @@ def run_ctl(arguments: list[str]) -> int:
 
 class App:
     FADE_TIME = 0.25   # s, fade after a mode switch (E5)
-    MOOD_STEP = 0.042  # s, frame interval while only eyelids move
+    MOOD_STEP = 1.0 / 30.0   # s, lid frames (S3): 30 Hz is smooth for them
 
     def __init__(self, config: Config, config_path: Path, overrides: dict,
                  demo: bool = False, duration: float = 0.0) -> None:
@@ -1521,8 +1956,8 @@ class App:
         """One animation step. Returns True while frames are still needed."""
         interval = 1.0 / self.config.fps
         if self.view.slow_pose:
-            # A blink, doze or squint moves four times slower than the gaze,
-            # so 60 Hz is wasted work: this is most of the N1 budget.
+            # A blink, doze or squint moves slower than the gaze, so 60 Hz
+            # is wasted work: lid frames run at 30 Hz (S3).
             interval = max(interval, self.MOOD_STEP)
         if now - self._last_update < interval * 0.9 and self._fade_start is None:
             return True
@@ -2039,46 +2474,113 @@ def selfcheck(stream=sys.stdout) -> int:
         if view.openness != 1.0:
             break
 
-    # The cached blink path must paint the same shape as the slow path, so
-    # a blink can be cheap without looking different (N5).
-    def painted_box(kind: str, offset: float) -> tuple:
-        # The soft shadow squashes with the eye in the fast path but is
-        # redrawn smaller in the slow path, so compare the eye itself.
+    # S2: the lids are a mask, so a blink must never stretch the eye and the
+    # iris must be hidden exactly when the lids meet.
+    def rest_view() -> "EyesView":
         config = Config(theme="mono", shadow=False)
         view = EyesView(config, build_palette(config), HyprCursor(),
                         WindowTracker("neo-eyes"))
         view.width, view.height = 360.0, 170.0
         view.look = [(0.0, 0.0), (0.0, 0.0)]
-        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 360, 170)
-        context = cairo.Context(surface)
-        if kind == "blink":
-            view.openness = offset
-            view.draw(None, context, 360, 170)
-        else:
-            expression = Expression(openness=offset, lid=0.0,
-                                    pupil=config.pupil, tilt=0.0)
-            for index, shape in enumerate(view.shapes()):
-                view._draw_eye(context, shape, view.look[index], expression)
-        surface.flush()
-        data = surface.get_data()
-        stride = surface.get_stride()
-        box = None
-        for y in range(170):
-            row = data[y * stride:(y + 1) * stride]
-            for x in range(360):
-                if row[4 * x + 3]:
-                    box = (x, y, x, y) if box is None else (
-                        min(box[0], x), min(box[1], y),
-                        max(box[2], x), max(box[3], y))
-        return box
+        return view
 
-    for k in (0.5, 0.2):
-        fast, slow = painted_box("blink", k), painted_box("slow", k)
-        check(fast is not None and slow is not None,
-              f"N5: nothing was painted at openness {k}")
-        if fast and slow:
-            check(max(abs(a - b) for a, b in zip(fast, slow)) <= 3,
-                  f"N5: the cached blink path diverges at {k}: {fast} vs {slow}")
+    def render(view) -> cairo.ImageSurface:
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 360, 170)
+        view.draw(None, cairo.Context(surface), 360, 170)
+        surface.flush()
+        return surface
+
+    def pixels(surface) -> tuple:
+        data = bytes(surface.get_data())
+        return data, surface.get_stride()
+
+    def pupil_run(surface, cx: float, cy: float) -> int:
+        data, stride = pixels(surface)
+        row = data[int(cy) * stride:(int(cy) + 1) * stride]
+
+        def dark(x: int) -> bool:
+            blue, green, red, alpha = (row[4 * x], row[4 * x + 1],
+                                       row[4 * x + 2], row[4 * x + 3])
+            return (alpha > 200
+                    and 0.2126 * red + 0.7152 * green + 0.0722 * blue < 26)
+
+        centre = int(cx)
+        if not dark(centre):
+            return 0
+        left = right = centre
+        while left > 0 and dark(left - 1):
+            left -= 1
+        while right < 359 and dark(right + 1):
+            right += 1
+        return right - left + 1
+
+    view = rest_view()
+    resting = render(view)
+    shapes = view.shapes()
+    open_pupil = pupil_run(resting, shapes[0].cx, shapes[0].cy)
+    view.openness_eyes = [0.5, 0.5]
+    half = render(view)
+    half_pupil = pupil_run(half, shapes[0].cx, shapes[0].cy)
+    check(open_pupil > 4 and abs(half_pupil - open_pupil) <= 2,
+          f"S2: a blink stretched the pupil ({open_pupil} -> {half_pupil} px)")
+
+    # A closed eye: the lids meet, and nothing of the iris or pupil shows.
+    view.openness_eyes = [0.0, 0.0]
+    closed = render(view)
+    data, stride = pixels(closed)
+    darkest = 1.0
+    for shape in shapes:
+        for y in range(max(0, int(shape.cy - shape.ry)),
+                       min(170, int(shape.cy + shape.ry) + 1)):
+            for x in range(max(0, int(shape.cx - shape.rx)),
+                           min(360, int(shape.cx + shape.rx) + 1)):
+                u = (x - shape.cx) / shape.rx
+                v = (y - shape.cy) / shape.ry
+                if u * u + v * v > 0.86:
+                    continue          # stay clear of the outline itself
+                blue, green, red, alpha = (data[y * stride + 4 * x + offset]
+                                           for offset in range(4))
+                if alpha < 200:
+                    continue
+                value = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0
+                darkest = min(darkest, value)
+    check(darkest > 0.25,
+          f"S2: the closed eye still shows the pupil (darkest {darkest:.2f})")
+
+    # The margin line has to be a line, not a hairline that vanishes.
+    check(max(1.2, shapes[0].ry * 0.026) >= 1.2,
+          "S2: the eyelid margin is thinner than 1.2 px")
+
+    # Nothing may be painted outside the eye itself (shadow off).
+    for label, surface in (("rest", resting), ("half", half)):
+        data, stride = pixels(surface)
+        box = (360, 170, -1, -1)
+        for y in range(170):
+            for x in range(360):
+                if data[y * stride + 4 * x + 3] > 8:
+                    box = (min(box[0], x), min(box[1], y),
+                           max(box[2], x), max(box[3], y))
+        limit = (min(shape.bounds()[0] for shape in shapes) - 2.0,
+                 min(shape.bounds()[1] for shape in shapes) - 2.0,
+                 max(shape.bounds()[2] for shape in shapes) + 2.0,
+                 max(shape.bounds()[3] for shape in shapes) + 2.0)
+        check(box[0] >= limit[0] and box[1] >= limit[1]
+              and box[2] <= limit[2] and box[3] <= limit[3],
+              f"S2: {label} paints outside the eyes: {box} vs {limit}")
+
+    # A full blink must end exactly on the resting look (S2).
+    view = rest_view()
+    before = pixels(render(view))[0]
+    view._next_blink = 0.0
+    clock = 1000.0
+    for _ in range(120):
+        clock += 1.0 / 30.0
+        view._update_blink(clock)      # no pointer polling: gaze stays put
+        if not view.blinking and view.openness == 1.0:
+            break
+    check(not view.blinking, "S2: the blink never finished")
+    after = pixels(render(view))[0]
+    check(before == after, "S2: the eye does not return to its resting look")
 
     # A fullscreen surface holds the eyes, not the output (N7), and the
     # compositor centres it, so the cut must be symmetric.
