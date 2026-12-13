@@ -10,6 +10,9 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
 ## Features
 
 - **Follows the pointer** with smooth, frame-rate independent easing
+- **Scalable shape**: one eye ratio, gap and pupil size, from a 80×60 px
+  badge to a whole monitor; the geometry is a pure function, checked by
+  `--selfcheck`
 - **Click-through overlay**: transparent, always on top, never in the way
 - **Theme aware**: picks up the Omarchy accent colour and light/dark mode,
   and follows live when you switch themes
@@ -50,6 +53,10 @@ change is picked up in about a second:
 ```toml
 theme = "matrix"
 size = "420x200"
+eye_ratio = 1.28
+spread = 0.08
+pupil = 0.44
+max_eye = 0
 position = "center"
 margin = 72
 fps = 60
@@ -67,6 +74,9 @@ python3 neo_eyes.py ctl status
 python3 neo_eyes.py ctl theme matrix
 python3 neo_eyes.py ctl accent '#ff2d95'
 python3 neo_eyes.py ctl size 420x200
+python3 neo_eyes.py ctl eye_ratio 1.1
+python3 neo_eyes.py ctl spread 0.2
+python3 neo_eyes.py ctl pupil 0.5
 python3 neo_eyes.py ctl position center
 python3 neo_eyes.py ctl blink off
 python3 neo_eyes.py ctl quit
@@ -79,8 +89,10 @@ python3 neo_eyes.py ctl quit
 
 ```sh
 python3 neo_eyes.py --theme matrix --size 420x200 --position center
+python3 neo_eyes.py --eye-ratio 1.1 --spread 0.2 --pupil 0.5
 python3 neo_eyes.py --init-config      # write the default config and exit
 python3 neo_eyes.py --list-themes
+python3 neo_eyes.py --selfcheck     # geometry and config invariants, no window
 python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 ```
 

@@ -42,6 +42,10 @@ HELP = """commands:
   theme <name>            auto | omarchy | default | matrix | midnight | mono | amber | rose
   accent <#rrggbb|none>   override the iris colour
   size <WxH>              window size in logical pixels
+  eye_ratio <0.6-3>       width/height of one eye
+  spread <0-0.6>          gap between the eyes, fraction of the width
+  pupil <0.2-0.9>         pupil radius / iris radius
+  max_eye <px|none>       cap on the eye height (none = no limit)
   position <top|center|bottom>
   margin <px>             distance from the top/bottom edge
   fps <hz>                pointer sampling rate (10-240)
@@ -147,6 +151,15 @@ accent = ""
 # Window size in logical pixels.
 size = "360x170"
 
+# Eye shape. eye_ratio is width/height of one eye, spread is the gap between
+# the eyes as a fraction of the window width, pupil is the pupil radius over
+# the iris radius. max_eye caps the eye height in pixels (0 = no limit; the
+# fullscreen mode picks a limit on its own).
+eye_ratio = 1.28
+spread = 0.08
+pupil = 0.44
+max_eye = 0
+
 # Where the eyes sit: "top", "center" or "bottom".
 position = "top"
 
@@ -176,6 +189,10 @@ class Config:
     theme: str = "auto"
     accent: str = ""
     size: str = "360x170"
+    eye_ratio: float = 1.28
+    spread: float = 0.08
+    pupil: float = 0.44
+    max_eye: int = 0
     position: str = "top"
     margin: int = 72
     fps: int = 60
@@ -196,8 +213,8 @@ def parse_size(value: str) -> tuple[int, int]:
     if not match:
         raise ValueError(f"invalid size {value!r} (expected e.g. 360x170)")
     width, height = int(match.group(1)), int(match.group(2))
-    if not (80 <= width <= 2000 and 60 <= height <= 2000):
-        raise ValueError("size must be between 80x60 and 2000x2000")
+    if not (80 <= width <= 7680 and 60 <= height <= 4320):
+        raise ValueError("size must be between 80x60 and 7680x4320")
     return width, height
 
 
@@ -233,6 +250,26 @@ def _coerce(field_name: str, value):
         return max(0, min(2000, int(value)))
     if field_name == "fps":
         return max(10, min(240, int(value)))
+    if field_name == "eye_ratio":
+        number = float(value)
+        if not 0.6 <= number <= 3.0:
+            raise ValueError("eye_ratio must be between 0.6 and 3.0")
+        return number
+    if field_name == "spread":
+        number = float(value)
+        if not 0.0 <= number <= 0.6:
+            raise ValueError("spread must be between 0.0 and 0.6")
+        return number
+    if field_name == "pupil":
+        number = float(value)
+        if not 0.2 <= number <= 0.9:
+            raise ValueError("pupil must be between 0.2 and 0.9")
+        return number
+    if field_name == "max_eye":
+        if isinstance(value, str) and value.strip().lower() in ("", "none", "auto"):
+            return 0
+        number = int(value)
+        return max(0, min(4320, number))
     if field_name == "opacity":
         return max(0.05, min(1.0, float(value)))
     if field_name in ("blink", "wander", "shadow", "click_through"):
@@ -537,6 +574,98 @@ def _smoothstep(value: float) -> float:
     return value * value * (3.0 - 2.0 * value)
 
 
+# --------------------------------------------------------------------------- #
+#  Eye geometry and expression
+# --------------------------------------------------------------------------- #
+
+GEOMETRY_PAD = 0.05     # free space at each side, fraction of the width
+GEOMETRY_VPAD = 0.06    # free space above and below, fraction of the height
+IRIS_FRACTION = 0.56    # iris radius / eye half-height
+GAZE_MARGIN = 0.08      # sclera kept clear at full deflection, of eye height
+
+
+@dataclass(frozen=True, slots=True)
+class EyeShape:
+    """Centre and half-size of one eye, in logical pixels."""
+
+    cx: float
+    cy: float
+    rx: float
+    ry: float
+
+    def bounds(self) -> tuple[float, float, float, float]:
+        return (self.cx - self.rx, self.cy - self.ry,
+                self.cx + self.rx, self.cy + self.ry)
+
+
+def eye_shapes(width: float, height: float, *, eye_ratio: float = 1.28,
+               spread: float = 0.08, max_eye: float = 0.0
+               ) -> tuple[EyeShape, EyeShape]:
+    """Lay out a pair of eyes for a surface of this size.
+
+    A pure function of the surface size and the shape parameters, so the same
+    numbers can be checked offscreen (see ``selfcheck``). The result never
+    overflows the surface and keeps the eyes centred.
+    """
+    width = max(float(width), 2.0)
+    height = max(float(height), 2.0)
+    eye_ratio = min(max(float(eye_ratio), 0.6), 3.0)
+    spread = min(max(float(spread), 0.0), 0.6)
+
+    pad = width * GEOMETRY_PAD
+    gap = spread * width
+    rx = (width - 2.0 * pad - gap) / 4.0
+    ry = rx / eye_ratio
+
+    ry_limit = height * (0.5 - GEOMETRY_VPAD)
+    if ry > ry_limit:
+        ry = ry_limit
+        rx = ry * eye_ratio
+    if max_eye > 0.0 and 2.0 * ry > max_eye:
+        ry = max_eye / 2.0
+        rx = ry * eye_ratio
+
+    # Tiny surfaces and extreme ratios must not push the pair off the edge.
+    rx_limit = max(0.5, (width - 2.0 * pad) / 4.0)
+    if rx > rx_limit:
+        rx = rx_limit
+        ry = min(ry, rx / eye_ratio)
+    if ry > ry_limit:
+        ry = ry_limit
+        rx = ry * eye_ratio
+    rx = max(0.5, rx)
+    ry = max(0.5, ry)
+
+    gap = min(spread * width, max(0.0, width - 2.0 * pad - 4.0 * rx))
+    x0 = (width - (4.0 * rx + gap)) / 2.0
+    cy = height / 2.0
+    return (
+        EyeShape(x0 + rx, cy, rx, ry),
+        EyeShape(x0 + 3.0 * rx + gap, cy, rx, ry),
+    )
+
+
+def iris_radius(ry: float) -> float:
+    """Radius of the iris, always small enough to leave a sclera ring."""
+    return min(max(0.75, ry * IRIS_FRACTION),
+               max(0.5, ry * (1.0 - 2.0 * GAZE_MARGIN)))
+
+
+def gaze_reach(ry: float) -> float:
+    """Largest iris offset that keeps GAZE_MARGIN of sclera all round."""
+    return max(0.0, ry - iris_radius(ry) - 2.0 * GAZE_MARGIN * ry)
+
+
+@dataclass(frozen=True, slots=True)
+class Expression:
+    """Everything the painter needs, so an expression is a value, not a path."""
+
+    openness: float = 1.0   # eyelid closure from blinking, 1.0 = wide open
+    lid: float = 0.0        # extra drowsy droop of the upper lid, 0.0 - 0.9
+    pupil: float = 0.44     # pupil radius / iris radius
+    tilt: float = 0.0       # rotation of the pair, radians
+
+
 class EyesView:
     """Holds the gaze state and paints the eyes."""
 
@@ -557,6 +686,8 @@ class EyesView:
         self.height = 170
         self.look = [(0.0, 0.0), (0.0, 0.0)]
         self.openness = 1.0
+        self.lid = 0.0
+        self.tilt = 0.0
 
         self._pointer: tuple[float, float] | None = None
         self._last_move = time.monotonic()
@@ -576,16 +707,21 @@ class EyesView:
 
     # -- geometry ---------------------------------------------------------- #
 
-    def geometry(self):
-        width, height = max(self.width, 40.0), max(self.height, 30.0)
-        pad_x = width * 0.05
-        gap = (width - 2 * pad_x) * 0.08
-        rx = max(8.0, (width - 2 * pad_x - gap) / 4.0)
-        ry = max(6.0, min(rx / 1.28, height * 0.5 - height * 0.06))
-        cy = height / 2.0
-        return (
-            (pad_x + rx, cy, rx, ry),
-            (pad_x + 3 * rx + gap, cy, rx, ry),
+    def shapes(self) -> tuple[EyeShape, EyeShape]:
+        config = self.config
+        return eye_shapes(
+            self.width, self.height,
+            eye_ratio=config.eye_ratio,
+            spread=config.spread,
+            max_eye=config.max_eye,
+        )
+
+    def expression(self) -> Expression:
+        return Expression(
+            openness=self.openness,
+            lid=self.lid,
+            pupil=self.config.pupil,
+            tilt=self.tilt,
         )
 
     # -- state ------------------------------------------------------------- #
@@ -608,7 +744,7 @@ class EyesView:
         distance = math.hypot(dx, dy)
         if distance < 0.5:
             return 0.0, 0.0
-        reach = ry * 0.42 * distance / (distance + 160.0)
+        reach = gaze_reach(ry) * distance / (distance + 160.0)
         return dx / distance * reach, dy / distance * reach
 
     def _update_blink(self, now: float) -> float:
@@ -665,7 +801,7 @@ class EyesView:
         before = (self.openness, self.look[0], self.look[1])
         self._update_blink(now)
 
-        eyes = self.geometry()
+        eyes = self.shapes()
         idle = now - self._last_move > self.IDLE_AFTER
         targets = []
         if self.config.wander and idle:
@@ -674,11 +810,12 @@ class EyesView:
                 reach = random.uniform(0.35, 0.95)
                 self._wander_dir = (math.cos(angle) * reach, math.sin(angle) * reach)
                 self._wander_until = now + random.uniform(1.2, 3.5)
-            for _, _, _, ry in eyes:
-                targets.append((self._wander_dir[0] * ry * 0.42,
-                                self._wander_dir[1] * ry * 0.42))
+            for shape in eyes:
+                limit = gaze_reach(shape.ry)
+                targets.append((self._wander_dir[0] * limit,
+                                self._wander_dir[1] * limit))
         else:
-            targets = [self._gaze(cx, cy, ry) for cx, cy, _, ry in eyes]
+            targets = [self._gaze(shape.cx, shape.cy, shape.ry) for shape in eyes]
 
         ease = 1.0 - math.exp(-dt * self.LOOK_EASE)
         moved = False
@@ -706,34 +843,49 @@ class EyesView:
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
 
-        if self.openness >= self.FAST_OPEN:
+        expression = self.expression()
+        shapes = self.shapes()
+
+        cr.save()
+        if expression.tilt:
+            cr.translate(self.width / 2.0, self.height / 2.0)
+            cr.rotate(expression.tilt)
+            cr.translate(-self.width / 2.0, -self.height / 2.0)
+
+        if expression.openness >= self.FAST_OPEN and expression.lid <= 0.001:
             # Static parts are cached; only the two iris sprites move.
             self._ensure_cache()
             cr.set_source_surface(self._backdrop, 0.0, 0.0)
             cr.paint()
             half = self._iris_size / 2.0
-            for index, (cx, cy, rx, ry) in enumerate(self.geometry()):
+            for index, shape in enumerate(shapes):
                 look_x, look_y = self.look[index]
                 cr.save()
-                _ellipse_path(cr, cx, cy, rx - 0.6, ry - 0.6)
+                _ellipse_path(cr, shape.cx, shape.cy,
+                              shape.rx - 0.6, shape.ry - 0.6)
                 cr.clip()
                 cr.set_source_surface(
-                    self._iris_sprite, cx + look_x - half, cy + look_y - half
+                    self._iris_sprite,
+                    shape.cx + look_x - half, shape.cy + look_y - half,
                 )
                 cr.paint()
                 cr.restore()
+            cr.restore()
             return
 
-        for index, (cx, cy, rx, ry) in enumerate(self.geometry()):
-            self._draw_eye(cr, cx, cy, rx, ry, self.look[index])
+        for index, shape in enumerate(shapes):
+            self._draw_eye(cr, shape, self.look[index], expression)
+        cr.restore()
 
     def _ensure_cache(self) -> None:
-        key = (self.width, self.height, self.palette, self.config.shadow)
+        config = self.config
+        key = (self.width, self.height, self.palette, config.shadow,
+               config.eye_ratio, config.spread, config.max_eye, config.pupil)
         if key == self._cache_key:
             return
         self._cache_key = key
         self._backdrop = self._build_backdrop()
-        iris_r = max(2.0, self.geometry()[0][3] * 0.56)
+        iris_r = max(2.0, iris_radius(self.shapes()[0].ry))
         self._iris_size = float(int(math.ceil(iris_r * 2.0 + 4.0)))
         self._iris_sprite = self._build_iris(iris_r, int(self._iris_size))
 
@@ -745,15 +897,15 @@ class EyesView:
         cr.set_operator(cairo.OPERATOR_CLEAR)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
-        for cx, cy, rx, ry in self.geometry():
-            self._paint_base(cr, cx, cy, rx, ry)
+        for shape in self.shapes():
+            self._paint_base(cr, shape)
         surface.flush()
         return surface
 
-    def _paint_base(self, cr: cairo.Context, cx: float, cy: float,
-                    rx: float, ry: float) -> None:
+    def _paint_base(self, cr: cairo.Context, shape: EyeShape) -> None:
         """Shadow, sclera, outline and eyelid shading — independent of gaze."""
         palette = self.palette
+        cx, cy, rx, ry = shape.cx, shape.cy, shape.rx, shape.ry
         if self.config.shadow:
             for grow, alpha in ((7.0, 0.03), (4.5, 0.04), (2.5, 0.05)):
                 cr.set_source_rgba(0.0, 0.0, 0.0, alpha)
@@ -805,7 +957,7 @@ class EyesView:
         cr.stroke()
 
         cr.set_source_rgba(*palette.pupil, 0.97)
-        cr.arc(cx, cy, iris_r * 0.44, 0.0, math.tau)
+        cr.arc(cx, cy, iris_r * self.config.pupil, 0.0, math.tau)
         cr.fill()
 
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.85)
@@ -830,19 +982,25 @@ class EyesView:
         surface.flush()
         return surface
 
-    def _draw_eye(self, cr: cairo.Context, cx: float, cy: float,
-                  rx: float, ry: float, look: tuple[float, float]) -> None:
+    def _draw_eye(self, cr: cairo.Context, shape: EyeShape,
+                  look: tuple[float, float], expression: Expression) -> None:
         palette = self.palette
-        eye_ry = ry * max(0.045, self.openness)
-        self._paint_base(cr, cx, cy, rx, eye_ry)
+        lid = min(max(expression.lid, 0.0), 0.9)
+        openness = max(0.045, expression.openness * (1.0 - 0.5 * lid))
+        eye_ry = shape.ry * openness
+        # A drowsy lid also pulls the eye down a little, but never off the edge.
+        droop = min(0.18 * lid * shape.ry,
+                    max(0.0, self.height - (shape.cy + shape.ry)))
+        cy = shape.cy + droop
+        self._paint_base(cr, EyeShape(shape.cx, cy, shape.rx, eye_ry))
 
         cr.save()
-        _ellipse_path(cr, cx, cy, rx - 0.6, eye_ry - 0.6)
+        _ellipse_path(cr, shape.cx, cy, shape.rx - 0.6, eye_ry - 0.6)
         cr.clip()
 
-        iris_x = cx + look[0]
+        iris_x = shape.cx + look[0]
         iris_y = cy + look[1]
-        iris_r = max(2.0, min(ry * 0.56, eye_ry * 1.15))
+        iris_r = max(2.0, min(iris_radius(shape.ry), eye_ry * 1.15))
         iris = cairo.RadialGradient(
             iris_x - iris_r * 0.28, iris_y - iris_r * 0.32, iris_r * 0.08,
             iris_x, iris_y, iris_r,
@@ -859,12 +1017,12 @@ class EyesView:
         cr.arc(iris_x, iris_y, iris_r - 0.5, 0.0, math.tau)
         cr.stroke()
 
-        pupil_r = iris_r * 0.44
+        pupil_r = iris_r * expression.pupil
         cr.set_source_rgba(*palette.pupil, 0.97)
         cr.arc(iris_x, iris_y, pupil_r, 0.0, math.tau)
         cr.fill()
 
-        if self.openness > 0.28:
+        if expression.openness > 0.28:
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.85)
             cr.arc(iris_x - iris_r * 0.30, iris_y - iris_r * 0.34,
                    iris_r * 0.20, 0.0, math.tau)
@@ -1209,7 +1367,8 @@ class App:
             self.reload()
             return "reloaded"
 
-        if command in ("theme", "accent", "size", "position", "margin",
+        if command in ("theme", "accent", "size", "eye_ratio", "spread",
+                       "pupil", "max_eye", "position", "margin",
                        "fps", "opacity", "blink", "wander", "shadow",
                        "click_through", "monitor"):
             if not arguments:
@@ -1243,6 +1402,8 @@ class App:
             f"{APP_NAME} {VERSION}  (pid {os.getpid()})",
             f"theme     {self.palette.name}",
             f"size      {config.size}",
+            f"shape     eye_ratio {config.eye_ratio:g}  spread {config.spread:g}  "
+            f"pupil {config.pupil:g}  max_eye {config.max_eye or 'none'}",
             f"position  {config.position} (margin {config.margin})",
             f"fps       {config.fps}",
             f"opacity   {config.opacity:g}",
@@ -1264,6 +1425,127 @@ class App:
 #  CLI
 # --------------------------------------------------------------------------- #
 
+# --------------------------------------------------------------------------- #
+#  Self-check
+# --------------------------------------------------------------------------- #
+
+CHECK_SIZES = (
+    (80, 60), (120, 70), (360, 170), (900, 420),
+    (1280, 800), (1920, 1080), (2560, 1440), (3840, 2160),
+)
+
+CHECK_SHAPES = (
+    (1.28, 0.08, 0.44, 0),
+    (1.00, 0.00, 0.44, 0),
+    (2.40, 0.30, 0.70, 0),
+    (0.60, 0.60, 0.20, 0),
+    (1.28, 0.08, 0.44, 220),
+    (3.00, 0.45, 0.90, 90),
+)
+
+
+def selfcheck(stream=sys.stdout) -> int:
+    """Check geometry, scaling and config coercion without a display."""
+    failures: list[str] = []
+
+    def check(condition: bool, message: str) -> None:
+        if not condition:
+            failures.append(message)
+
+    def close(first: float, second: float, tolerance: float = 0.51) -> bool:
+        return abs(first - second) <= tolerance
+
+    for width, height in CHECK_SIZES:
+        for eye_ratio, spread, pupil, max_eye in CHECK_SHAPES:
+            left, right = eye_shapes(
+                width, height, eye_ratio=eye_ratio,
+                spread=spread, max_eye=max_eye,
+            )
+            label = (f"{width}x{height} ratio={eye_ratio} spread={spread} "
+                     f"pupil={pupil} max_eye={max_eye}")
+            for index, shape in enumerate((left, right)):
+                left_x, top, right_x, bottom = shape.bounds()
+                check(shape.rx > 0 and shape.ry > 0, f"{label}: eye {index} empty")
+                check(left_x >= -0.01, f"{label}: eye {index} overflows the left edge")
+                check(top >= -0.01, f"{label}: eye {index} overflows the top edge")
+                check(right_x <= width + 0.01,
+                      f"{label}: eye {index} overflows the right edge")
+                check(bottom <= height + 0.01,
+                      f"{label}: eye {index} overflows the bottom edge")
+                check(close(shape.ry, shape.rx / max(eye_ratio, 0.01)),
+                      f"{label}: eye {index} breaks the eye_ratio")
+                if max_eye > 0:
+                    check(shape.ry * 2 <= max_eye + 0.01,
+                          f"{label}: eye {index} ignores max_eye")
+                # The iris must leave a clear ring of sclera at full deflection.
+                reach = gaze_reach(shape.ry)
+                clearance = shape.ry - reach - iris_radius(shape.ry)
+                check(clearance >= 2.0 * GAZE_MARGIN * shape.ry - 0.01,
+                      f"{label}: eye {index} lacks the {GAZE_MARGIN:.0%} gaze margin")
+                check(iris_radius(shape.ry) * pupil < shape.ry,
+                      f"{label}: eye {index} pupil does not fit")
+
+            check(left.cy == right.cy == height / 2.0, f"{label}: eyes are not level")
+            check(close(left.cy - left.ry, right.cy - right.ry, 0.01),
+                  f"{label}: eyes are not the same size")
+            # Symmetry about the surface centre.
+            check(close((left.cx + right.cx) / 2.0, width / 2.0),
+                  f"{label}: the pair is not centred")
+            # Pair separation follows spread, unless space ran out.
+            gap = right.cx - right.rx - (left.cx + left.rx)
+            check(gap >= -0.01, f"{label}: the eyes overlap")
+            check(gap <= spread * width + 0.01,
+                  f"{label}: the gap exceeds spread")
+
+    # Scaling: doubling the surface doubles the geometry (HiDPI, D1/D6).
+    base = eye_shapes(360, 170)
+    doubled = eye_shapes(720, 340)
+    for first, second in zip(base, doubled):
+        check(close(first.cx * 2.0, second.cx, 0.02)
+              and close(first.cy * 2.0, second.cy, 0.02)
+              and close(first.rx * 2.0, second.rx, 0.02)
+              and close(first.ry * 2.0, second.ry, 0.02),
+              "geometry does not scale linearly with the surface")
+
+    # Config handling: bounds are enforced, nonsense is rejected (E2).
+    good = {"eye_ratio": "1.5", "spread": "0.12", "pupil": "0.5", "max_eye": "300"}
+    for key, value in good.items():
+        try:
+            check(_coerce(key, value) == float(value) if key != "max_eye"
+                  else _coerce(key, value) == int(value),
+                  f"config: {key} = {value!r} did not coerce")
+        except (TypeError, ValueError) as error:
+            check(False, f"config: {key} = {value!r} raised {error}")
+    for key, value in (("eye_ratio", "0.1"), ("eye_ratio", "9"),
+                       ("spread", "-1"), ("spread", "2"),
+                       ("pupil", "0"), ("pupil", "1")):
+        try:
+            _coerce(key, value)
+            check(False, f"config: {key} = {value!r} was accepted")
+        except ValueError:
+            pass
+    for text in ("80x60", "3840x2160", " 1920 × 1080 "):
+        try:
+            parse_size(text)
+        except ValueError as error:
+            check(False, f"size {text!r} rejected: {error}")
+    for text in ("20x20", "9999x60", "wide"):
+        try:
+            parse_size(text)
+            check(False, f"size {text!r} was accepted")
+        except ValueError:
+            pass
+
+    total = len(failures)
+    for message in failures:
+        print(f"FAIL {message}", file=stream)
+    if failures:
+        print(f"{total} check(s) failed", file=stream)
+        return 1
+    print("selfcheck: geometry, scaling and config checks passed", file=stream)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=Path(sys.argv[0]).name or "neo_eyes.py",
@@ -1275,6 +1557,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--theme", choices=THEME_NAMES, help="colour theme")
     parser.add_argument("--accent", help="iris colour, e.g. #7dd3fc")
     parser.add_argument("--size", help="window size, e.g. 360x170")
+    parser.add_argument("--eye-ratio", dest="eye_ratio",
+                        help="width/height of one eye (0.6 - 3.0)")
+    parser.add_argument("--spread", help="gap between the eyes, fraction of the width")
+    parser.add_argument("--pupil", help="pupil radius / iris radius (0.2 - 0.9)")
+    parser.add_argument("--max-eye", dest="max_eye",
+                        help="cap on the eye height in pixels (0 = no limit)")
     parser.add_argument("--position", choices=POSITIONS)
     parser.add_argument("--margin", type=int, help="edge distance in pixels")
     parser.add_argument("--fps", type=int, help="pointer sampling rate (10-240)")
@@ -1288,6 +1576,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--init-config", action="store_true",
                         help="write the default config file and exit")
     parser.add_argument("--list-themes", action="store_true")
+    parser.add_argument("--selfcheck", action="store_true",
+                        help="check geometry and config handling offscreen, then exit")
     parser.add_argument("--demo", action="store_true",
                         help="ignore the pointer and orbit a virtual one")
     parser.add_argument("--duration", type=float, default=0.0, metavar="SECONDS",
@@ -1314,6 +1604,9 @@ def main(argv: list[str]) -> int:
         print("omarchy:  detected" if colors else "omarchy:  not found")
         return 0
 
+    if arguments.selfcheck:
+        return selfcheck()
+
     if arguments.init_config:
         arguments.config.parent.mkdir(parents=True, exist_ok=True)
         if arguments.config.exists():
@@ -1331,9 +1624,9 @@ def main(argv: list[str]) -> int:
             log(f"cannot create config: {error}")
 
     overrides: dict = {}
-    for key in ("theme", "accent", "size", "position", "margin", "fps",
-                "opacity", "monitor", "blink", "wander", "shadow",
-                "click_through"):
+    for key in ("theme", "accent", "size", "eye_ratio", "spread", "pupil",
+                "max_eye", "position", "margin", "fps", "opacity", "monitor",
+                "blink", "wander", "shadow", "click_through"):
         value = getattr(arguments, key)
         if value is None:
             continue
