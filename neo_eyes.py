@@ -47,6 +47,10 @@ HELP = """commands:
   pupil <0.2-0.9>         pupil radius / iris radius
   max_eye <px|none>       cap on the eye height (none = no limit)
   position <top|center|bottom>
+  mode <overlay|fullscreen>  small pair on an edge, or the whole output
+  fullscreen | overlay    shortcuts for mode
+  interactive <on|off>    in fullscreen, accept clicks on the eyes
+  reduced_motion <on|off> no fade when the mode changes
   margin <px>             distance from the top/bottom edge
   fps <hz>                pointer sampling rate (10-240)
   opacity <0..1>
@@ -128,6 +132,7 @@ from gi.repository import Gdk, GLib, GLibUnix, Gtk, Gtk4LayerShell  # noqa: E402
 # --------------------------------------------------------------------------- #
 
 POSITIONS = ("top", "center", "bottom")
+MODES = ("overlay", "fullscreen")
 BUILTIN_THEMES = {
     "default": ("#4aa3ff", "#ffffff", "#e6eef8", "#0b1220"),
     "matrix": ("#5dff9b", "#f2fff6", "#cfe9d9", "#04120a"),
@@ -179,6 +184,17 @@ shadow = true
 # Let clicks pass through the eyes to whatever is underneath.
 click_through = true
 
+# "overlay" is a small pair anchored to an edge; "fullscreen" fills the whole
+# output so the monitor itself seems to have eyes.
+mode = "overlay"
+
+# In fullscreen, accept clicks on the eyes themselves, so a double click or
+# Escape can leave the mode. Off keeps the eyes click-through everywhere.
+interactive = false
+
+# No fade when the mode changes, for reduced-motion setups.
+reduced_motion = false
+
 # Restrict to a monitor connector name (e.g. "HDMI-A-1"). Empty = automatic.
 monitor = ""
 '''
@@ -201,6 +217,9 @@ class Config:
     wander: bool = False
     shadow: bool = True
     click_through: bool = True
+    mode: str = "overlay"
+    interactive: bool = False
+    reduced_motion: bool = False
     monitor: str = ""
 
 
@@ -235,6 +254,11 @@ def _coerce(field_name: str, value):
         value = str(value).strip().lower()
         if value not in POSITIONS:
             raise ValueError(f"position must be one of {', '.join(POSITIONS)}")
+        return value
+    if field_name == "mode":
+        value = str(value).strip().lower()
+        if value not in MODES:
+            raise ValueError(f"mode must be one of {', '.join(MODES)}")
         return value
     if field_name == "theme":
         value = str(value).strip().lower()
@@ -272,7 +296,8 @@ def _coerce(field_name: str, value):
         return max(0, min(4320, number))
     if field_name == "opacity":
         return max(0.05, min(1.0, float(value)))
-    if field_name in ("blink", "wander", "shadow", "click_through"):
+    if field_name in ("blink", "wander", "shadow", "click_through",
+                      "interactive", "reduced_motion"):
         if isinstance(value, str):
             return value.strip().lower() in ("1", "true", "yes", "on")
         return bool(value)
@@ -707,13 +732,21 @@ class EyesView:
 
     # -- geometry ---------------------------------------------------------- #
 
+    def _max_eye(self) -> float:
+        """Eye height cap. Zero means: only fullscreen caps it (D3)."""
+        if self.config.max_eye > 0:
+            return float(self.config.max_eye)
+        if getattr(self.config, "mode", "overlay") == "fullscreen":
+            return self.height * 0.28
+        return 0.0
+
     def shapes(self) -> tuple[EyeShape, EyeShape]:
         config = self.config
         return eye_shapes(
             self.width, self.height,
             eye_ratio=config.eye_ratio,
             spread=config.spread,
-            max_eye=config.max_eye,
+            max_eye=self._max_eye(),
         )
 
     def expression(self) -> Expression:
@@ -880,7 +913,8 @@ class EyesView:
     def _ensure_cache(self) -> None:
         config = self.config
         key = (self.width, self.height, self.palette, config.shadow,
-               config.eye_ratio, config.spread, config.max_eye, config.pupil)
+               config.eye_ratio, config.spread, config.max_eye, config.pupil,
+               getattr(config, "mode", "overlay"))
         if key == self._cache_key:
             return
         self._cache_key = key
@@ -1066,6 +1100,8 @@ def run_ctl(arguments: list[str]) -> int:
 # --------------------------------------------------------------------------- #
 
 class App:
+    FADE_TIME = 0.25   # s, fade after a mode switch (E5)
+
     def __init__(self, config: Config, config_path: Path, overrides: dict,
                  demo: bool = False, duration: float = 0.0) -> None:
         self.config = config
@@ -1087,6 +1123,10 @@ class App:
         self._next_track = 0.0
         self._last_update = 0.0
         self._theme_sig = omarchy_signature()
+        self._fullscreen_monitor = None
+        self._home_monitor = None
+        self._fade_start: float | None = None
+        self._input_key: tuple | None = None
 
     # -- lifecycle --------------------------------------------------------- #
 
@@ -1098,35 +1138,14 @@ class App:
         if not self._acquire_control_socket():
             return 1
 
-        self.window = Gtk.Window()
-        self.window.set_title(APP_NAME)
-        Gtk4LayerShell.init_for_window(self.window)
-        Gtk4LayerShell.set_namespace(self.window, "neo-eyes")
-        Gtk4LayerShell.set_layer(self.window, Gtk4LayerShell.Layer.OVERLAY)
-        Gtk4LayerShell.set_keyboard_mode(self.window, Gtk4LayerShell.KeyboardMode.NONE)
-        Gtk4LayerShell.set_exclusive_zone(self.window, -1)
-
-        self.area = Gtk.DrawingArea()
-        self.area.set_draw_func(self.view.draw)
-        self.window.set_child(self.area)
-        self.window.connect("realize", lambda *_: self._apply_input_region())
-        self.window.connect("map", lambda *_: self._apply_input_region())
-
-        provider = Gtk.CssProvider()
-        provider.load_from_data(b"window { background: transparent; }")
-        Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
-        )
-
-        self._apply_size()
-        self._apply_placement()
-        self._apply_monitor()
+        self._build_window()
+        self._home_monitor = self._pointer_monitor()
+        self._apply_window_state()
+        self._built_key = (self.config.mode, self.config.interactive)
         self.area.set_opacity(self.config.opacity)
         self.window.present()
         self._apply_input_region()
 
-        self.area.add_tick_callback(self._on_tick)
         GLib.timeout_add(400, self._track_window)
         GLib.timeout_add_seconds(5, self._track_window_periodic)
         GLib.timeout_add(500, self._watch_config)
@@ -1143,9 +1162,125 @@ class App:
             self._release_control_socket()
         return 0
 
+    def _build_window(self) -> None:
+        """Create the surface and its widgets; present() is the caller's job."""
+        self.window = Gtk.Window()
+        self.window.set_title(APP_NAME)
+        Gtk4LayerShell.init_for_window(self.window)
+        Gtk4LayerShell.set_namespace(self.window, "neo-eyes")
+        Gtk4LayerShell.set_layer(self.window, Gtk4LayerShell.Layer.OVERLAY)
+
+        self.area = Gtk.DrawingArea()
+        self.area.set_draw_func(self.view.draw)
+        self.window.set_child(self.area)
+        self.window.connect("realize", lambda *_: self._apply_input_region())
+        self.window.connect("map", lambda *_: self._apply_input_region())
+
+        key_controller = Gtk.EventControllerKey()
+        key_controller.connect("key-pressed", self._on_key)
+        self.window.add_controller(key_controller)
+
+        click_controller = Gtk.GestureClick()
+        click_controller.connect("pressed", self._on_click)
+        self.area.add_controller(click_controller)
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(b"window { background: transparent; }")
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
+        self.area.add_tick_callback(self._on_tick)
+
+    def _apply_window_state(self) -> None:
+        """Anchors, layer-shell zone, keyboard mode, size and monitor."""
+        fullscreen = self.config.mode == "fullscreen"
+        self._apply_placement()
+        # Zone 0 puts a fullscreen surface inside the area the panels reserved,
+        # so the bar and other panels stay visible (A2).
+        Gtk4LayerShell.set_exclusive_zone(self.window, 0 if fullscreen else -1)
+        keyboard = Gtk4LayerShell.KeyboardMode.NONE
+        if fullscreen and self.config.interactive:
+            keyboard = Gtk4LayerShell.KeyboardMode.ON_DEMAND
+        Gtk4LayerShell.set_keyboard_mode(self.window, keyboard)
+
+        if fullscreen:
+            if self._fullscreen_monitor is None:
+                self._fullscreen_monitor = self._pointer_monitor()
+            monitor = self._fullscreen_monitor or self._home_monitor
+            if monitor is not None:
+                Gtk4LayerShell.set_monitor(self.window, monitor)
+            self.window.set_default_size(-1, -1)
+            self.area.set_size_request(-1, -1)
+        else:
+            self._fullscreen_monitor = None
+            if self.config.monitor:
+                self._apply_monitor()
+            elif self._home_monitor is not None:
+                Gtk4LayerShell.set_monitor(self.window, self._home_monitor)
+            self._apply_size()
+        self._input_key = None
+
+    def _apply_mode(self) -> None:
+        """Switch between overlay and fullscreen.
+
+        The keyboard mode of a layer surface cannot change after it is mapped,
+        so a switch that changes it rebuilds the surface instead (A5/A6).
+        """
+        key = (self.config.mode, self.config.interactive)
+        if key == getattr(self, "_built_key", None):
+            self._apply_input_region()
+            return
+        old = self.window
+        self._build_window()
+        self._apply_window_state()
+        self._built_key = key
+        if self.config.reduced_motion:
+            self._fade_start = None
+            self.area.set_opacity(self.config.opacity)
+        else:
+            self._fade_start = time.monotonic()
+            self.area.set_opacity(0.0)
+        self.window.present()
+        self._apply_input_region()
+        if old is not None:
+            old.destroy()
+
+    def _pointer_monitor(self):
+        """The monitor under the pointer, else the first one (Q4)."""
+        display = Gdk.Display.get_default()
+        if display is None:
+            return None
+        monitors = display.get_monitors()
+        pointer = self.view.pointer or self.cursor.pos()
+        if pointer is not None and hasattr(display, "get_monitor_at_point"):
+            try:
+                monitor = display.get_monitor_at_point(pointer[0], pointer[1])
+            except (TypeError, AttributeError):
+                monitor = None
+            if monitor is not None:
+                return monitor
+        if monitors.get_n_items() > 0:
+            return monitors.get_item(0)
+        return None
+
     def _on_quit_signal(self) -> bool:
         self.quit()
         return False
+
+    def _on_key(self, _controller, keyval, _keycode, _state) -> bool:
+        if keyval == Gdk.KEY_Escape and self.config.mode == "fullscreen":
+            self._set("mode", "overlay")
+            return True
+        return False
+
+    def _on_click(self, gesture, presses: int, _x: float, _y: float) -> None:
+        if self.config.mode != "fullscreen":
+            return
+        if gesture.get_current_button() != 1 or presses < 2:
+            return
+        self._set("mode", "overlay")
 
     def _on_duration(self) -> bool:
         self.quit()
@@ -1170,7 +1305,30 @@ class App:
         self._last_update = now
         if dt > 0.0 and self.view.tick(now, dt):
             self.area.queue_draw()
+        self._drive_fade(now)
+        self._refresh_input_region()
         return True
+
+    def _drive_fade(self, now: float) -> None:
+        """Fade in after a mode switch (E5), unless reduced_motion is set."""
+        if self._fade_start is None:
+            return
+        elapsed = now - self._fade_start
+        if self.config.reduced_motion or elapsed >= self.FADE_TIME:
+            self._fade_start = None
+            self.area.set_opacity(self.config.opacity)
+            return
+        self.area.set_opacity(self.config.opacity * _smoothstep(elapsed / self.FADE_TIME))
+
+    def _refresh_input_region(self) -> None:
+        """Keep the interactive hit area glued to the eyes as the window resizes."""
+        if not (self.config.mode == "fullscreen" and self.config.interactive):
+            return
+        key = (self.config.mode, self.config.click_through,
+               self.config.interactive, self.view.width, self.view.height,
+               self.window.get_width(), self.window.get_height())
+        if key != self._input_key:
+            self._apply_input_region()
 
     # -- settings ---------------------------------------------------------- #
 
@@ -1211,16 +1369,29 @@ class App:
             self.palette = build_palette(config)
             self.view.palette = self.palette
             self.area.queue_draw()
-        if config.size != old.size:
-            self._apply_size()
-        if (config.position, config.margin) != (old.position, old.margin):
-            self._apply_placement()
-        if config.opacity != old.opacity:
+
+        mode_changed = (config.mode, config.interactive) != (
+            old.mode, old.interactive
+        )
+        if mode_changed:
+            self._apply_mode()
+        elif config.mode == "fullscreen":
+            if config.click_through != old.click_through or (
+                config.eye_ratio, config.spread, config.max_eye
+            ) != (old.eye_ratio, old.spread, old.max_eye):
+                self._apply_input_region()
+        else:
+            if config.size != old.size:
+                self._apply_size()
+            if (config.position, config.margin) != (old.position, old.margin):
+                self._apply_placement()
+            if config.monitor != old.monitor:
+                self._apply_monitor()
+
+        if config.opacity != old.opacity and self._fade_start is None:
             self.area.set_opacity(config.opacity)
         if config.click_through != old.click_through:
             self._apply_input_region()
-        if config.monitor != old.monitor:
-            self._apply_monitor()
         if config.blink != old.blink and not config.blink:
             self.view.openness = 1.0
             self.area.queue_draw()
@@ -1230,32 +1401,53 @@ class App:
             GLib.timeout_add(600, self._track_window)
 
     def _apply_size(self) -> None:
+        if self.config.mode == "fullscreen":
+            return
         width, height = parse_size(self.config.size)
         self.area.set_size_request(width, height)
         self.window.set_default_size(width, height)
         GLib.idle_add(self._apply_input_region)
 
     def _apply_input_region(self) -> None:
-        """An empty input region makes the overlay click-through."""
+        """Empty by default: the eyes are click-through.
+
+        In fullscreen with ``interactive`` on, only the eyes themselves take
+        input, so a double click or Escape can leave the mode (A5/A6).
+        """
         surface = self.window.get_surface()
         if surface is None:
             return
-        if self.config.click_through:
-            surface.set_input_region(cairo.Region())
-        else:
-            surface.set_input_region(
-                cairo.Region(
-                    cairo.RectangleInt(0, 0, surface.get_width(), surface.get_height())
-                )
-            )
+        width, height = surface.get_width(), surface.get_height()
+        region = cairo.Region()
+        if not self.config.click_through:
+            region = cairo.Region(cairo.RectangleInt(0, 0, width, height))
+        elif self.config.mode == "fullscreen" and self.config.interactive:
+            for shape in self.view.shapes():
+                x1, y1, x2, y2 = shape.bounds()
+                pad = max(6.0, shape.ry * 0.08)
+                region.union(cairo.RectangleInt(
+                    int(x1 - pad), int(y1 - pad),
+                    int(x2 - x1 + 2 * pad), int(y2 - y1 + 2 * pad),
+                ))
+        self._input_key = (self.config.mode, self.config.click_through,
+                           self.config.interactive,
+                           self.view.width, self.view.height,
+                           self.window.get_width(), self.window.get_height())
+        surface.set_input_region(region)
 
     def _apply_placement(self) -> None:
         window = self.window
-        for edge in (
+        edges = (
             Gtk4LayerShell.Edge.TOP, Gtk4LayerShell.Edge.BOTTOM,
             Gtk4LayerShell.Edge.LEFT, Gtk4LayerShell.Edge.RIGHT,
-        ):
+        )
+        for edge in edges:
             Gtk4LayerShell.set_anchor(window, edge, False)
+            Gtk4LayerShell.set_margin(window, edge, 0)
+        if self.config.mode == "fullscreen":
+            for edge in edges:
+                Gtk4LayerShell.set_anchor(window, edge, True)
+            return
         if self.config.position == "top":
             Gtk4LayerShell.set_anchor(window, Gtk4LayerShell.Edge.TOP, True)
             Gtk4LayerShell.set_margin(
@@ -1366,11 +1558,15 @@ class App:
         if command == "reload":
             self.reload()
             return "reloaded"
+        if command in ("fullscreen", "overlay"):
+            self._set("mode", command)
+            return f"mode = {command}"
 
         if command in ("theme", "accent", "size", "eye_ratio", "spread",
                        "pupil", "max_eye", "position", "margin",
                        "fps", "opacity", "blink", "wander", "shadow",
-                       "click_through", "monitor"):
+                       "click_through", "mode", "interactive",
+                       "reduced_motion", "monitor"):
             if not arguments:
                 return f"error: {command} needs a value"
             raw = " ".join(arguments)
@@ -1402,6 +1598,7 @@ class App:
             f"{APP_NAME} {VERSION}  (pid {os.getpid()})",
             f"theme     {self.palette.name}",
             f"size      {config.size}",
+            f"mode      {config.mode} (interactive {'on' if config.interactive else 'off'})",
             f"shape     eye_ratio {config.eye_ratio:g}  spread {config.spread:g}  "
             f"pupil {config.pupil:g}  max_eye {config.max_eye or 'none'}",
             f"position  {config.position} (margin {config.margin})",
@@ -1518,12 +1715,31 @@ def selfcheck(stream=sys.stdout) -> int:
             check(False, f"config: {key} = {value!r} raised {error}")
     for key, value in (("eye_ratio", "0.1"), ("eye_ratio", "9"),
                        ("spread", "-1"), ("spread", "2"),
-                       ("pupil", "0"), ("pupil", "1")):
+                       ("pupil", "0"), ("pupil", "1"),
+                       ("mode", "full"), ("mode", "wallpaper")):
         try:
             _coerce(key, value)
             check(False, f"config: {key} = {value!r} was accepted")
         except ValueError:
             pass
+    check(_coerce("mode", "fullscreen") == "fullscreen"
+          and _coerce("mode", "OVERLAY") == "overlay",
+          "config: mode did not coerce")
+
+    # In fullscreen the eye height is capped at 28% of the surface (D3);
+    # in overlay it is not capped unless max_eye says so.
+    for mode, size, expected in (("fullscreen", (2560, 1440), 0.28 * 1440),
+                                 ("overlay", (360, 170), 0.0)):
+        config = Config(mode=mode)
+        view = EyesView(config, build_palette(config), HyprCursor(),
+                        WindowTracker("neo-eyes"))
+        view.width, view.height = float(size[0]), float(size[1])
+        cap = view._max_eye()
+        check(abs(cap - expected) < 0.01,
+              f"{mode} at {size[0]}x{size[1]}: eye cap is {cap}, want {expected}")
+        for shape in view.shapes():
+            check(shape.ry * 2 <= expected + 0.01 if expected else True,
+                  f"{mode}: eye ignores the height cap")
     for text in ("80x60", "3840x2160", " 1920 × 1080 "):
         try:
             parse_size(text)
@@ -1564,6 +1780,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-eye", dest="max_eye",
                         help="cap on the eye height in pixels (0 = no limit)")
     parser.add_argument("--position", choices=POSITIONS)
+    parser.add_argument("--mode", choices=MODES, help="overlay or fullscreen")
+    parser.add_argument("--interactive", action=argparse.BooleanOptionalAction,
+                        default=None,
+                        help="in fullscreen, let the eyes take clicks and Escape")
+    parser.add_argument("--reduced-motion", dest="reduced_motion",
+                        action=argparse.BooleanOptionalAction, default=None,
+                        help="no fade when the mode changes")
     parser.add_argument("--margin", type=int, help="edge distance in pixels")
     parser.add_argument("--fps", type=int, help="pointer sampling rate (10-240)")
     parser.add_argument("--opacity", type=float)
@@ -1626,7 +1849,8 @@ def main(argv: list[str]) -> int:
     overrides: dict = {}
     for key in ("theme", "accent", "size", "eye_ratio", "spread", "pupil",
                 "max_eye", "position", "margin", "fps", "opacity", "monitor",
-                "blink", "wander", "shadow", "click_through"):
+                "blink", "wander", "shadow", "click_through", "mode",
+                "interactive", "reduced_motion"):
         value = getattr(arguments, key)
         if value is None:
             continue

@@ -39,5 +39,16 @@ shadow = true
 # Let clicks pass through the eyes to whatever is underneath.
 click_through = true
 
+# "overlay" is a small pair anchored to an edge; "fullscreen" fills the whole
+# output so the monitor itself seems to have eyes. It stays below the bar.
+mode = "overlay"
+
+# In fullscreen, accept clicks on the eyes so a double click or Escape leaves
+# the mode. Off keeps the eyes click-through everywhere.
+interactive = false
+
+# No fade when the mode changes.
+reduced_motion = false
+
 # Restrict to a monitor connector name (e.g. "HDMI-A-1"). Empty = automatic.
 monitor = ""
