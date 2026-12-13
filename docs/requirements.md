@@ -187,18 +187,29 @@ clipped.
 
 ## 9. Current baseline vs. requirements
 
-**M1 is implemented** (2026-12-13): D1–D3 are in (`eye_shapes` is a pure
-function of size and shape parameters), C2 is in (`Expression` carries
-`openness`, `lid`, `pupil`, `tilt` through a single paint path), E2/E3 are in
-for the four new keys, and `--selfcheck` checks the geometry grid, scaling and
-config bounds. B2 is now enforced: `gaze_reach()` keeps an 8 % ring of sclera
-at full deflection, which also pulled the iris travel in slightly.
+**M1 and M2 are implemented** (2026-12-13). M1: D1–D3, C2, E2/E3, B2 and
+`--selfcheck`. M2: A1–A3, A5, E5 and Q4.
+
+Fullscreen notes from the implementation:
+
+- the surface keeps the `overlay` layer but uses exclusive zone `0`, so it is
+  laid out under the bar (measured: `y = 26` on a 26 px bar) instead of
+  covering it;
+- `KeyboardMode` cannot change after a layer surface is mapped, so a mode or
+  `interactive` change rebuilds the surface and fades the new one in; this is
+  what makes `Escape` work after `ctl fullscreen` at runtime;
+- the auto cap in fullscreen is 28 % of the surface height, so on a 1536×838
+  work area each eye is 300×235 px.
+
+A6 is implemented through all three paths (`Escape`, double click, `ctl`);
+`Escape` was verified only as far as the surface being focusable, because the
+keyboard part needs a human click to focus the surface first.
 
 Already satisfied by v0.1.0: A4, B1, C1, D6 (checked by the scaling assertions
 in `--selfcheck`), N1/N2 (claimed, unmeasured), N8 (partly), N9.
 
-Still open for v0.2: A1–A3, A5–A6, C3–C4, D4 (partial), D5, E4–E5, N5/N7 (no
-measurement, and the backdrop is still a full-surface ARGB surface), N10.
+Still open for v0.2: C3–C4, D4 (partial), D5, E4, N5/N7 (no measurement, and
+the backdrop is still a full-surface ARGB surface), N10.
 
 ## 10. Milestones
 
