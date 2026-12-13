@@ -101,6 +101,13 @@ python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 
 ## Roadmap
 
+The next release is specified in [docs/requirements.md](docs/requirements.md).
+In short, v0.2 makes the eyes *alive* and gives them a fullscreen mode, so a
+whole monitor can look like it has eyes.
+
+- [x] v0.1 — overlay eyes that follow the pointer, theme-aware, live config
+- [ ] v0.2 — scalable, expressive eyes and a `fullscreen` mode
+  ([details](docs/requirements.md#10-milestones))
 - [ ] follow the pointer across monitors and move between them
 - [ ] custom sclera/outline colours, not just the accent
 - [ ] a small settings panel
