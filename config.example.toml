@@ -1,0 +1,34 @@
+# neo-eyes configuration
+# Save the file to apply changes live, or use:  neo_eyes.py ctl <command>
+
+# "auto" follows the Omarchy theme. Others: omarchy, default, matrix,
+# midnight, mono, amber, rose.
+theme = "mono"
+
+# Iris colour override, e.g. "#7dd3fc". Empty = the theme accent.
+accent = ""
+
+# Window size in logical pixels.
+size = "360x170"
+
+# Where the eyes sit: "top", "center" or "bottom".
+position = "top"
+
+# Distance from the screen edge for "top" / "bottom", in pixels.
+margin = 72
+
+# Pointer sampling rate in Hz. Drawing follows the compositor frame clock.
+fps = 60
+
+# 0.0 - 1.0
+opacity = 1.0
+
+blink = true
+wander = false
+shadow = true
+
+# Let clicks pass through the eyes to whatever is underneath.
+click_through = true
+
+# Restrict to a monitor connector name (e.g. "HDMI-A-1"). Empty = automatic.
+monitor = ""
