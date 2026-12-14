@@ -1,0 +1,372 @@
+"""Offscreen checks: geometry, scaling and config bounds."""
+
+from __future__ import annotations
+
+import sys
+
+import cairo
+
+from .config import Config, _coerce, parse_size
+from .geometry import GAZE_MARGIN, eye_shapes, gaze_reach, iris_radius
+from .hyprland import HyprCursor, WindowTracker
+from .palette import build_palette
+from .view import EyesView
+
+# --------------------------------------------------------------------------- #
+#  Self-check
+# --------------------------------------------------------------------------- #
+
+CHECK_SIZES = (
+    (80, 60), (120, 70), (360, 170), (900, 420),
+    (1280, 800), (1920, 1080), (2560, 1440), (3840, 2160),
+)
+CHECK_SHAPES = (
+    (1.28, 0.08, 0.44, 0),
+    (1.00, 0.00, 0.44, 0),
+    (2.40, 0.30, 0.70, 0),
+    (0.60, 0.60, 0.20, 0),
+    (1.28, 0.08, 0.44, 220),
+    (3.00, 0.45, 0.90, 90),
+)
+
+
+def selfcheck(stream=sys.stdout) -> int:
+    """Check geometry, scaling and config coercion without a display."""
+    failures: list[str] = []
+
+    def check(condition: bool, message: str) -> None:
+        if not condition:
+            failures.append(message)
+
+    def close(first: float, second: float, tolerance: float = 0.51) -> bool:
+        return abs(first - second) <= tolerance
+
+    for width, height in CHECK_SIZES:
+        for eye_ratio, spread, pupil, max_eye in CHECK_SHAPES:
+            left, right = eye_shapes(
+                width, height, eye_ratio=eye_ratio,
+                spread=spread, max_eye=max_eye,
+            )
+            label = (f"{width}x{height} ratio={eye_ratio} spread={spread} "
+                     f"pupil={pupil} max_eye={max_eye}")
+            for index, shape in enumerate((left, right)):
+                left_x, top, right_x, bottom = shape.bounds()
+                check(shape.rx > 0 and shape.ry > 0, f"{label}: eye {index} empty")
+                check(left_x >= -0.01, f"{label}: eye {index} overflows the left edge")
+                check(top >= -0.01, f"{label}: eye {index} overflows the top edge")
+                check(right_x <= width + 0.01,
+                      f"{label}: eye {index} overflows the right edge")
+                check(bottom <= height + 0.01,
+                      f"{label}: eye {index} overflows the bottom edge")
+                check(close(shape.ry, shape.rx / max(eye_ratio, 0.01)),
+                      f"{label}: eye {index} breaks the eye_ratio")
+                if max_eye > 0:
+                    check(shape.ry * 2 <= max_eye + 0.01,
+                          f"{label}: eye {index} ignores max_eye")
+                # The iris must leave a clear ring of sclera at full deflection.
+                reach = gaze_reach(shape.ry)
+                clearance = shape.ry - reach - iris_radius(shape.ry)
+                check(clearance >= 2.0 * GAZE_MARGIN * shape.ry - 0.01,
+                      f"{label}: eye {index} lacks the {GAZE_MARGIN:.0%} gaze margin")
+                check(iris_radius(shape.ry) * pupil < shape.ry,
+                      f"{label}: eye {index} pupil does not fit")
+
+            check(left.cy == right.cy == height / 2.0, f"{label}: eyes are not level")
+            check(close(left.cy - left.ry, right.cy - right.ry, 0.01),
+                  f"{label}: eyes are not the same size")
+            # Symmetry about the surface centre.
+            check(close((left.cx + right.cx) / 2.0, width / 2.0),
+                  f"{label}: the pair is not centred")
+            # Pair separation follows spread, unless space ran out.
+            gap = right.cx - right.rx - (left.cx + left.rx)
+            check(gap >= -0.01, f"{label}: the eyes overlap")
+            check(gap <= spread * width + 0.01,
+                  f"{label}: the gap exceeds spread")
+
+    # Scaling: doubling the surface doubles the geometry (HiDPI, D1/D6).
+    base = eye_shapes(360, 170)
+    doubled = eye_shapes(720, 340)
+    for first, second in zip(base, doubled):
+        check(close(first.cx * 2.0, second.cx, 0.02)
+              and close(first.cy * 2.0, second.cy, 0.02)
+              and close(first.rx * 2.0, second.rx, 0.02)
+              and close(first.ry * 2.0, second.ry, 0.02),
+              "geometry does not scale linearly with the surface")
+
+    # Config handling: bounds are enforced, nonsense is rejected (E2).
+    good = {"eye_ratio": "1.5", "spread": "0.12", "pupil": "0.5", "max_eye": "300"}
+    for key, value in good.items():
+        try:
+            check(_coerce(key, value) == float(value) if key != "max_eye"
+                  else _coerce(key, value) == int(value),
+                  f"config: {key} = {value!r} did not coerce")
+        except (TypeError, ValueError) as error:
+            check(False, f"config: {key} = {value!r} raised {error}")
+    for key, value in (("eye_ratio", "0.1"), ("eye_ratio", "9"),
+                       ("spread", "-1"), ("spread", "2"),
+                       ("pupil", "0"), ("pupil", "1"),
+                       ("mode", "full"), ("mode", "wallpaper")):
+        try:
+            _coerce(key, value)
+            check(False, f"config: {key} = {value!r} was accepted")
+        except ValueError:
+            pass
+    check(_coerce("mode", "fullscreen") == "fullscreen"
+          and _coerce("mode", "OVERLAY") == "overlay",
+          "config: mode did not coerce")
+
+    # In fullscreen the eye height is capped at 28% of the surface (D3);
+    # in overlay it is not capped unless max_eye says so.
+    for mode, size, expected in (("fullscreen", (2560, 1440), 0.28 * 1440),
+                                 ("overlay", (360, 170), 0.0)):
+        config = Config(mode=mode)
+        view = EyesView(config, build_palette(config), HyprCursor(),
+                        WindowTracker("neo-eyes"))
+        view.width, view.height = float(size[0]), float(size[1])
+        cap = view._max_eye()
+        check(abs(cap - expected) < 0.01,
+              f"{mode} at {size[0]}x{size[1]}: eye cap is {cap}, want {expected}")
+        for shape in view.shapes():
+            check(shape.ry * 2 <= expected + 0.01 if expected else True,
+                  f"{mode}: eye ignores the height cap")
+    for text in ("80x60", "3840x2160", " 1920 × 1080 "):
+        try:
+            parse_size(text)
+        except ValueError as error:
+            check(False, f"size {text!r} rejected: {error}")
+    for text in ("20x20", "9999x60", "wide"):
+        try:
+            parse_size(text)
+            check(False, f"size {text!r} was accepted")
+        except ValueError:
+            pass
+
+    # C3: doze off after sleep_after, wake within 200 ms of movement.
+    config = Config(sleep_after=1)
+    view = EyesView(config, build_palette(config), HyprCursor(),
+                    WindowTracker("neo-eyes"))
+    view._last_move = 0.0
+    clock = 0.0
+    for _ in range(400):          # 4 s of stillness in 10 ms steps
+        clock += 0.01
+        view._update_mood(clock, 0.01)
+    check(view.sleeping, "C3: the eyes never dozed off")
+    check(abs(view.lid - EyesView.SLEEP_LID) < 0.05,
+          f"C3: the droop settled at {view.lid:.2f}")
+    view._last_move = clock
+    for _ in range(20):           # 200 ms of movement
+        clock += 0.01
+        view._update_mood(clock, 0.01)
+    check(not view.sleeping and view.lid < 0.06,
+          f"C3: waking took longer than 200 ms (lid {view.lid:.2f})")
+
+    # C4: reduced_motion must keep the eyes still on a click.
+    config = Config(reduced_motion=True)
+    view = EyesView(config, build_palette(config), HyprCursor(),
+                    WindowTracker("neo-eyes"))
+    view.squint()
+    check(view.squint_level == 0.0, "C4: squint ignored reduced_motion")
+
+    # reduced_motion stops blinks as well as fades and squints (N10).
+    config = Config(reduced_motion=True)
+    view = EyesView(config, build_palette(config), HyprCursor(),
+                    WindowTracker("neo-eyes"))
+    view.width, view.height = 360.0, 170.0
+    view._next_blink = 0.0
+    for step in range(20):
+        view.tick(1000.0 + step * 0.05, 0.05)
+        check(view.openness == 1.0, "N10: reduced_motion still blinks")
+        if view.openness != 1.0:
+            break
+
+    # S2: the lids are a mask, so a blink must never stretch the eye and the
+    # iris must be hidden exactly when the lids meet.
+    def rest_view() -> "EyesView":
+        config = Config(theme="mono", shadow=False)
+        view = EyesView(config, build_palette(config), HyprCursor(),
+                        WindowTracker("neo-eyes"))
+        view.width, view.height = 360.0, 170.0
+        view.look = [(0.0, 0.0), (0.0, 0.0)]
+        return view
+
+    def render(view) -> cairo.ImageSurface:
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 360, 170)
+        view.draw(None, cairo.Context(surface), 360, 170)
+        surface.flush()
+        return surface
+
+    def pixels(surface) -> tuple:
+        data = bytes(surface.get_data())
+        return data, surface.get_stride()
+
+    def pupil_run(surface, cx: float, cy: float) -> int:
+        data, stride = pixels(surface)
+        row = data[int(cy) * stride:(int(cy) + 1) * stride]
+
+        def dark(x: int) -> bool:
+            blue, green, red, alpha = (row[4 * x], row[4 * x + 1],
+                                       row[4 * x + 2], row[4 * x + 3])
+            return (alpha > 200
+                    and 0.2126 * red + 0.7152 * green + 0.0722 * blue < 26)
+
+        centre = int(cx)
+        if not dark(centre):
+            return 0
+        left = right = centre
+        while left > 0 and dark(left - 1):
+            left -= 1
+        while right < 359 and dark(right + 1):
+            right += 1
+        return right - left + 1
+
+    view = rest_view()
+    resting = render(view)
+    shapes = view.shapes()
+    open_pupil = pupil_run(resting, shapes[0].cx, shapes[0].cy)
+    view.openness_eyes = [0.5, 0.5]
+    half = render(view)
+    half_pupil = pupil_run(half, shapes[0].cx, shapes[0].cy)
+    check(open_pupil > 4 and abs(half_pupil - open_pupil) <= 2,
+          f"S2: a blink stretched the pupil ({open_pupil} -> {half_pupil} px)")
+
+    # A closed eye: the lids meet, and nothing of the iris or pupil shows.
+    view.openness_eyes = [0.0, 0.0]
+    closed = render(view)
+
+    # Small eyes have their own LODs; they still must not leak pixels.
+    tiny = cairo.ImageSurface(cairo.FORMAT_ARGB32, 104, 76)
+    tiny_view = rest_view()
+    tiny_view.width, tiny_view.height = 104.0, 76.0
+    tiny_view.openness_eyes = [0.6, 0.6]
+    tiny_view.draw(None, cairo.Context(tiny), 104, 76)
+    tiny.flush()
+    data, stride = pixels(closed)
+    darkest = 1.0
+    for shape in shapes:
+        for y in range(max(0, int(shape.cy - shape.ry)),
+                       min(170, int(shape.cy + shape.ry) + 1)):
+            for x in range(max(0, int(shape.cx - shape.rx)),
+                           min(360, int(shape.cx + shape.rx) + 1)):
+                u = (x - shape.cx) / shape.rx
+                v = (y - shape.cy) / shape.ry
+                if u * u + v * v > 0.86:
+                    continue          # stay clear of the outline itself
+                blue, green, red, alpha = (data[y * stride + 4 * x + offset]
+                                           for offset in range(4))
+                if alpha < 200:
+                    continue
+                value = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0
+                darkest = min(darkest, value)
+    check(darkest > 0.25,
+          f"S2: the closed eye still shows the pupil (darkest {darkest:.2f})")
+
+    # The margin has to be a visible line, not a hairline that vanishes:
+    # across a shut eye it must be dark and span the width of the eye.
+    data, stride = pixels(closed)
+    dark_run = 0
+    for shape in shapes:
+        centre = int(shape.cy)
+        thinnest = 1.0
+        span = 0
+        for y in range(centre - 4, centre + 5):
+            row = data[y * stride:(y + 1) * stride]
+            dark = 0
+            for x in range(max(0, int(shape.cx - shape.rx)),
+                           min(360, int(shape.cx + shape.rx)) + 1):
+                blue, green, red, alpha = (row[4 * x + offset]
+                                           for offset in range(4))
+                if alpha < 200:
+                    continue
+                value = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0
+                thinnest = min(thinnest, value)
+                if value < 0.55:
+                    dark += 1
+            span = max(span, dark)
+        check(thinnest < 0.62 and span >= shape.rx * 1.2,
+              f"S2: the shut margin is not a line (min {thinnest:.2f}, "
+              f"{span} px of {shape.rx * 2:.0f})")
+        dark_run += span
+    check(dark_run > 0, "S2: no margin was drawn at all")
+
+    # Iris texture must switch off below the LOD, or tiny eyes look dirty.
+    check(not view._iris_detail(12.0) and view._iris_detail(30.0),
+          "S2: the iris detail LOD is wrong")
+
+    # Nothing may be painted outside the eye itself (shadow off).
+    for label, surface in (("rest", resting), ("half", half), ("shut", closed),
+                           ("tiny", tiny)):
+        data, stride = pixels(surface)
+        limit_w, limit_h = surface.get_width(), surface.get_height()
+        box = (limit_w, limit_h, -1, -1)
+        for y in range(limit_h):
+            for x in range(limit_w):
+                if data[y * stride + 4 * x + 3] > 8:
+                    box = (min(box[0], x), min(box[1], y),
+                           max(box[2], x), max(box[3], y))
+        if label == "tiny":
+            used = tiny_view.shapes()
+            pad = 2.0
+        else:
+            used = shapes
+            pad = 2.0
+        limit = (min(shape.bounds()[0] for shape in used) - pad,
+                 min(shape.bounds()[1] for shape in used) - pad,
+                 max(shape.bounds()[2] for shape in used) + pad,
+                 max(shape.bounds()[3] for shape in used) + pad)
+        check(box[0] >= limit[0] and box[1] >= limit[1]
+              and box[2] <= limit[2] and box[3] <= limit[3],
+              f"S2: {label} paints outside the eyes: {box} vs {limit}")
+
+    # A full blink must end exactly on the resting look (S2).
+    view = rest_view()
+    before = pixels(render(view))[0]
+    view._next_blink = 0.0
+    clock = 1000.0
+    for _ in range(120):
+        clock += 1.0 / 30.0
+        view._update_blink(clock)      # no pointer polling: gaze stays put
+        if not view.blinking and view.openness == 1.0:
+            break
+    check(not view.blinking, "S2: the blink never finished")
+    after = pixels(render(view))[0]
+    check(before == after, "S2: the eye does not return to its resting look")
+
+    # A fullscreen surface holds the eyes, not the output (N7), and the
+    # compositor centres it, so the cut must be symmetric.
+    config = Config(theme="mono", mode="fullscreen")
+    view = EyesView(config, build_palette(config), HyprCursor(),
+                    WindowTracker("neo-eyes"))
+    surface_w, surface_h = view.fit_to_area(1536.0, 838.0)
+    check(surface_w < 900 and surface_h < 360,
+          f"N7: the fullscreen surface is still {surface_w}x{surface_h}")
+    left, right = view.shapes()
+    check(abs((left.cx + right.cx) / 2.0 - 768.0) < 1.0,
+          "fullscreen: the pair is not centred on the output")
+    check(abs(view.origin[0] - (1536.0 - view.origin[0] - surface_w)) <= 1.0,
+          f"fullscreen: the cut {view.origin[0]}+{surface_w} is not symmetric")
+
+    # N7: the cached backdrop is the eyes, not the output.
+    config = Config(theme="mono", mode="fullscreen")
+    view = EyesView(config, build_palette(config), HyprCursor(),
+                    WindowTracker("neo-eyes"))
+    view.width, view.height = 1536.0, 838.0
+    view.draw(None, cairo.Context(
+        cairo.ImageSurface(cairo.FORMAT_ARGB32, 16, 16)), 1536, 838)
+    box = view._backdrop_box
+    check(box[2] < 1000 and box[3] < 400,
+          f"N7: the backdrop covers {box[2]}x{box[3]} of 1536x838")
+
+    # The new keys bound their inputs.
+    check(_coerce("sleep_after", "-5") == 0
+          and _coerce("sleep_after", "99999") == 7200
+          and _coerce("reactive", "off") is False,
+          "config: sleep_after / reactive did not coerce")
+
+    total = len(failures)
+    for message in failures:
+        print(f"FAIL {message}", file=stream)
+    if failures:
+        print(f"{total} check(s) failed", file=stream)
+        return 1
+    print("selfcheck: geometry, scaling and config checks passed", file=stream)
+    return 0

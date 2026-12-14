@@ -1,7 +1,8 @@
 # neo-eyes — Requirements
 
 **Document status:** draft, v0.3 scope (v0.2 shipped; the look is redone)
-**Baseline:** v0.1.0 (`neo_eyes.py`, single file, 1352 lines)
+**Baseline:** v0.1.0 (a single 1352-line `neo_eyes.py`); the program is now
+the `neo/` package with `neo_eyes.py` as its entry point (see README)
 **Owner:** @Vector88zr
 **Last updated:** 2026-12-13
 
@@ -201,9 +202,13 @@ clipped.
 | Q2 | In `fullscreen`, may the eyes sit *behind* windows so they show only on the desktop? | No: layer `OVERLAY` above windows, `BACKGROUND` reserved for a future wallpaper mode (P2). |
 | Q3 | Is `interactive` (focus stealing for `Escape`) acceptable at all? | Yes but off by default; a Hyprland keybind to `ctl overlay` is the primary exit. |
 | Q4 | Which monitor does `fullscreen` take by default? | The one under the pointer at the moment of the switch, else the focused one. |
-| Q5 | Do we keep the single-file layout? | Yes until v0.3; v0.2 adds at most one module (`docs/` stays documentation only). |
+| Q5 | Do we keep the single-file layout? | No — decided 2026-12-14. The renderer outgrew one file, so v0.3 splits it into the `neo/` package (bootstrap, cli/app, config, palette, geometry, view, render, selfcheck) with no behaviour change; `neo_eyes.py` stays the entry point and the byte-identical contact sheets guard the move. |
 
 ## 9. Current baseline vs. requirements
+
+**The single file is now the `neo/` package** (split 2026-12-14, no visual
+or timing change: the contact sheets are byte-identical, `--selfcheck`
+passes).
 
 **M1, M2, M3 and M4 are implemented.** M1: D1–D3, C2, E2/E3, B2 and
 `--selfcheck`. M2: A1–A3, A5, E5 and Q4. M3: C3, C4, B4, N1–N8 (see

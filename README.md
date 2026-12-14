@@ -120,6 +120,35 @@ python3 neo_eyes.py --selfcheck     # geometry and config invariants, no window
 python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 ```
 
+## Layout
+
+`neo_eyes.py` is the entry point; the program is the `neo` package:
+
+```
+neo/
+  bootstrap.py    preload gtk4-layer-shell before Gtk (link order)
+  cli.py          argument parsing and startup
+  app.py          the window, the layer surface, the idle loop and the socket
+  config.py       settings, the TOML file, live updates and overrides
+  palette.py      themes and the iris material (emerald first, accent-tinted)
+  geometry.py     the layout: one pure function from a size to two eyes
+  view.py         state, gaze, blinking and the frame tick
+  render.py       the painting: sprite caches, masked lids, iris detail
+  control.py      the control socket client and its help text
+  selfcheck.py    the offscreen invariants (`--selfcheck`)
+  hyprland.py     the pointer and the focused window via Hyprland's IPC
+  expression.py   the lid pose shared by blink, doze and squint
+  paths.py, colour.py, draw.py, util.py, gtk.py
+
+tools/
+  perf.py         CPU, frames, PSS, startup, the app's own timers
+  frame_floor.py  what a bare GTK layer surface costs per frame
+  contact_sheet.py  the 1:1 sheets in docs/screenshots/
+```
+
+The full survey is in [docs/requirements.md](docs/requirements.md) and the
+measurements in [docs/performance.md](docs/performance.md).
+
 ## How it works
 
 - The eyes are drawn into a transparent `gtk4-layer-shell` surface on the
