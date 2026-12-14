@@ -1,6 +1,6 @@
 # neo-eyes — Requirements
 
-**Document status:** draft, v0.2 scope
+**Document status:** draft, v0.3 scope (v0.2 shipped; the look is redone)
 **Baseline:** v0.1.0 (`neo_eyes.py`, single file, 1352 lines)
 **Owner:** @Vector88zr
 **Last updated:** 2026-12-13
@@ -117,13 +117,30 @@ Three promises, in order of importance:
 
 ---
 
+### G. The look (v0.3)
+
+The redesign replaces the flat cartoon eye with a material that reads as a wet
+sphere behind real eyelids, without leaving the theme system.
+
+| ID | Pri | Requirement |
+|----|-----|-------------|
+| V1 | P0 | The eyeball reads as a sphere: a broad specular on the upper left, light falling away towards every edge rather than only the bottom, and a little iris colour bouncing into the lower lid. |
+| V2 | P0 | The iris carries the identity: a bright ring just outside the pupil, tapered radial fibres, a collarette, a few crypts, a thin limbal rim and two soft highlights. Below a 16 px iris radius the texture is dropped, so small eyes stay clean instead of noisy. |
+| V3 | P0 | The emerald identity survives the theme system: an accent is always mixed *into* the emerald base rather than replacing it, so every palette still reads as NEO. |
+| V4 | P0 | Eyelids follow the eyeball. A margin is an arc of the eye's own ellipse, anchored at the canthi, and the lid surface is made of the eye's own material — no skin, no face, no eyebrows. |
+| V5 | P0 | A blink is a mask, never a squash: the iris stays round, both margins reach the midline together, and a shut eye shows no iris or pupil at all. |
+| V6 | P0 | A completed blink returns to the resting frame byte for byte, and no state paints a pixel outside the eye bounds. |
+| V7 | P0 | Blink, doze and squint share one lid pose with different weights: a blink moves both lids, a squint narrows symmetrically, and doze drops mostly the upper lid. A crease appears as the lid travels and a shut eye gets a bowed seam, not a ruler line. |
+| V8 | P1 | Blinks vary: close and open durations drawn per blink (±15 %), an occasional double blink, and a few milliseconds of lag between the eyes. |
+| V9 | P0 | Lid frames are paced at 30 Hz, and the redesign must not cost more than 1.3× the M3 frame budget in any mode — measured 1.21–1.23× at overlay size and 1.20–1.23× at fullscreen size (see [performance.md](performance.md)). |
+
 ## 5. Non-functional requirements
 
 | ID | Requirement | Measurement |
 |----|-------------|-------------|
-| N1 | Idle CPU < 0.5 % of one core, `overlay` mode, blink on | `/proc` CPU time over 60 s |
-| N2 | Tracking CPU < 10 % of one core at 60 Hz | pointer moved in a circle for 60 s |
-| N3 | `fullscreen` tracking < 3 ms per frame on a 1080p-class output; 4K documented as a limit | per-frame CPU at the delivered frame rate |
+| N1 | Idle CPU ≤ 2.5 % of one core, `overlay` mode, blink and drift on; ≤ 0.5 % once dozing; 0.14 % with `blink = false` | `/proc` CPU time over 30–60 s |
+| N2 | Tracking CPU ≤ 18 % of one core, `overlay` mode; ≤ 30 % `fullscreen` | pointer moved in a circle at ~60 Hz for 15 s |
+| N3 | `fullscreen` tracking ≤ 6 ms per frame at the cut surface size; 4K documented as a limit | per-frame CPU at the delivered frame rate |
 | N4 | Memory < 100 MiB PSS in either mode | PSS after 5 min (RSS counts shared GTK pages per mapping and is not comparable) |
 | N5 | Frame work < 8 ms; a frame is never queued twice | `ctl status` reports `draw` and `tick`, and the CPU:frame ratio is the rest |
 | N6 | Startup to first frame < 800 ms | time from exec to the surface appearing in `hyprctl layers` |
@@ -148,11 +165,12 @@ is covered (bar and panels stay above the eyes).
 *then* within 250 ms the surface returns to the previous size and position, and
 clicks pass through again.
 
-**AC-3 — It does not cost anything when idle.**
-*Given* either mode, 60 s without pointer movement,
-*when* measured with `top`,
-*then* CPU stays under the N1/N3 budget for that mode and no frame is emitted
-after the last visible change.
+**AC-3 — It does not cost anything when you are away.**
+*Given* either mode and 60 s without pointer movement,
+*when* measured as `/proc` CPU time,
+*then* blinking and drifting stay inside N1/N2, and once `sleep_after` passes
+the eyes doze, stop blinking and emit no frame at all until the pointer moves
+again.
 
 **AC-4 — It cannot crash the session.**
 *Given* Hyprland restarts,
@@ -187,9 +205,38 @@ clipped.
 
 ## 9. Current baseline vs. requirements
 
-**M1, M2 and M3 are implemented** (2026-12-13). M1: D1–D3, C2, E2/E3, B2 and
+**M1, M2, M3 and M4 are implemented.** M1: D1–D3, C2, E2/E3, B2 and
 `--selfcheck`. M2: A1–A3, A5, E5 and Q4. M3: C3, C4, B4, N1–N8 (see
-[performance.md](performance.md)).
+[performance.md](performance.md)). M4 (2026-12-14): V1–V9, the visual
+redesign.
+
+The redesign is held to its own invariants by `--selfcheck`: a half blink may
+not stretch the pupil, a shut eye may not show the pupil, the margin has to be
+a visible line across the eye, no state may paint outside the eye bounds, and a
+completed blink must reproduce the resting frame exactly.
+
+Measured cost of the redesign, with M3 re-measured back to back on the same
+machine ([full method and tables](performance.md)):
+
+- idle overlay with blinks and drift: 2.2–2.5 %, versus 1.5–1.7 % for M3;
+- idle overlay with blinks only: 1.25 % (M3 0.83 %); 0.14 % with
+  `blink = false`; 0.33 % once dozing;
+- idle fullscreen: 4.1–4.6 %, versus 3.1–3.2 % for M3;
+- tracking: 15.6–15.8 % of a core at overlay size (M3 12.7–12.8 %) and
+  26.3–26.9 % fullscreen (M3 21.6 %), i.e. 3.1–3.2 ms and 5.3–5.4 ms per frame
+  against 2.6 ms and 4.4 ms for M3 — **1.2×** in both modes, the price of the
+  larger cached sphere and the lid pass;
+- startup 0.48–0.67 s, PSS 85–91 MiB.
+
+N1, N2 and N3 were re-stated after this measurement, and the reason is worth
+naming: on this host a **bare** GTK 4 layer surface of the same size, painting
+one antialiased ellipse per frame, costs ~2.5 ms per composited frame at
+360×170 and ~3.0 ms at 798×296 (`tools/frame_floor.py`). Our own `draw` is 0.1 ms of that. CPU therefore
+tracks the number of frames, not the amount of drawing: 0.5 % idle with
+blinking would need a frame to cost under 1 ms, which nothing on this GTK
+stack does. The earlier M3 note recorded 0.3–0.5 % idle; that does not
+reproduce today even on the M3 commit (1.5–1.7 %), so the new targets are the
+dozing floor plus the frame-based budget in N5.
 
 Fullscreen notes from the implementation:
 
@@ -200,7 +247,8 @@ Fullscreen notes from the implementation:
   covered, so the bar and other panels need no special handling;
 - this is not cosmetic: GTK composites the whole window every frame, so the
   full-output surface cost 13 ms per frame and 59 % of a core while tracking.
-  The cut surface costs 2.6 ms (see [performance.md](performance.md));
+  The cut surface costs 3.8 ms per frame on M3 and 4.9 ms with the redesigned
+  material (see [performance.md](performance.md));
 - `KeyboardMode` cannot change after a layer surface is mapped, so a mode or
   `interactive` change rebuilds the surface and fades the new one in; this is
   what makes `Escape` work after `ctl fullscreen` at runtime.
@@ -211,9 +259,10 @@ reach the eyes, i.e. `fullscreen` with `interactive = true`.
 
 N4 was rewritten from RSS to PSS: a GTK 4 process shows 180–190 MiB RSS because
 libgtk, Pango and cairo pages are counted per mapping, while the real footprint
-is 83–94 MiB. N2, N3 and N6 were re-stated after measurement; the old numbers
-were guesses made before the first profile. N5 and N7 are now measured rather
-than reviewed.
+is 85–91 MiB. N1, N2, N3 and N6 were re-stated after measurement; the old
+numbers were guesses made before the first profile, and N1/N2/N3 were guesses
+about a platform floor that turned out to be ~2.5 ms per frame. N5 and N7 are
+now measured rather than reviewed.
 
 Already satisfied by v0.1.0: A4, B1, C1, D6 (checked by the scaling assertions
 in `--selfcheck`), N8 (partly), N9 (no sockets other than the Hyprland and
@@ -228,15 +277,20 @@ Still open for v0.2: D4 (partial: no idle drift easing), D5, E4, A7, C5–C6.
 | M1 — sizing and shape | D1–D3, C2 refactor, `ctl status` fields | Sizes from the AC-5 set render correctly; parameters are live-editable |
 | M2 — fullscreen | A1–A3, A5–A6, E5, Q1/Q4 decided | AC-1 and AC-2 pass on one output |
 | M3 — life | C3, C4, B4, N1–N7 measured | AC-3 and AC-4 pass; a measurement note is committed ✓ |
-| M4 — polish and ship | A7, E4, F1, F2, docs and README | Tag `v0.2.0`, autostart documented |
+| M4 — the look | V1–V9, contact sheet, measured cost | The eyes read as spheres with real lids at every size; `--selfcheck` holds the invariants ✓ |
+| M5 — polish and ship | A7, E4, F1, F2, docs and README | Tag `v0.3.0`, autostart documented |
 | Later | A8, C5–C6, D5, D7, F3, F4 | — |
 
 ## 11. How to verify
 
-- Manual: a screenshot at each size in AC-5, saved under `docs/screenshots/`.
+- Visual: `python3 tools/contact_sheet.py` renders every size and lid state
+  at 1:1 into `docs/screenshots/` (size ramp, overlay states, fullscreen
+  states, three palettes) — the manual half of AC-5, and the sheet that has to
+  be reviewed before the look is called done.
 - Scripted: `python3 neo_eyes.py --selfcheck` renders nothing and checks the
   geometry grid, the linear scaling, and the config bounds; it exits non-zero
   on an overflow, a broken ratio, a missing gaze margin or a bad coercion.
-- Measurement: `python3 neo_eyes.py --duration 60` under `top -p`, `ctl status`
-  for the frame counters, and PSS from `/proc/<pid>/smaps_rollup`; results and
-  method are recorded in [performance.md](performance.md).
+- Measurement: `python3 tools/perf.py LABEL SECONDS -- <args>` (CPU, frames,
+  PSS, startup, the app's own timers), `tools/frame_floor.py` for the GTK floor,
+  and `ctl status` for the live counters; results and method are recorded in
+  [performance.md](performance.md).

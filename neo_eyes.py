@@ -913,6 +913,16 @@ class EyesView:
     def idle(self) -> float:
         return time.monotonic() - self._last_move
 
+    @property
+    def drifting(self) -> bool:
+        """True when the eyes wander on their own, with no pointer to follow.
+
+        A drift is slow, so 30 Hz is indistinguishable from 60 Hz here and
+        costs half: this keeps an idle overlay near the N1 budget.
+        """
+        return (self.config.wander and not self.sleeping
+                and self.idle > self.IDLE_AFTER)
+
     def _gaze(self, cx: float, cy: float, ry: float) -> tuple[float, float]:
         if self._pointer is None:
             return 0.0, 0.0
@@ -1131,27 +1141,31 @@ class EyesView:
                      lids: tuple[Lid, Lid] | None = None) -> None:
         """Blit the cached shell and irises, adding moving lids when needed."""
         self._ensure_cache()
-        for index, shape in enumerate(shapes):
-            lid = lids[index] if lids is not None else None
-            cr.save()
-            _ellipse_path(cr, shape.cx, shape.cy,
-                          max(0.5, shape.rx - 0.4), max(0.5, shape.ry - 0.4))
-            cr.clip()
-            if lid is None or lid.idle:
-                cr.set_source_surface(self._backdrop, *self._backdrop_box[:2])
-                cr.paint()
+        idle = lids is None or all(lid.idle for lid in lids)
+        if idle:
+            # The backdrop already carries the eye's own alpha, so the rest
+            # state needs no clip at all: one blit, two irises, two outlines.
+            # An anti-aliased clip here makes every fill ten times dearer.
+            cr.set_source_surface(self._backdrop, *self._backdrop_box[:2])
+            cr.paint()
+            for index, shape in enumerate(shapes):
                 self._blit_iris(cr, shape, index)
-            else:
+        else:
+            for index, shape in enumerate(shapes):
+                lid = lids[index]
                 # The lids are a mask, not a squash: the eye is cut open by
                 # its own margins, so nothing is stretched or distorted (S2).
+                cr.save()
+                # The aperture lies inside the eye, so its clip is enough;
+                # a second, stacked anti-aliased clip only costs time.
                 self._aperture_path(cr, shape, lid)
                 cr.clip()
                 cr.set_source_surface(self._backdrop, *self._backdrop_box[:2])
                 cr.paint()
                 self._blit_iris(cr, shape, index)
-            cr.restore()
-            if lid is not None and not lid.idle:
-                self._paint_lids(cr, shape, lid)
+                cr.restore()
+                if not lid.idle:
+                    self._paint_lids(cr, shape, lid)
         for shape in shapes:
             self._stroke_outline(cr, shape)
 
@@ -1321,17 +1335,21 @@ class EyesView:
                     cx + rx, cy)
 
     def _fold_shade(self, cr: cairo.Context, cx: float, rx: float,
-                    alpha: float) -> None:
+                    alpha: float, colour: tuple | None = None) -> None:
         """A lid shade that fades out at both canthi.
 
-        Stroked at a constant alpha it would end in a blunt stub at each
-        corner, which reads as an eyeliner flick rather than a crease.
+        Stroked at a constant alpha, any line across the eye ends in a blunt
+        stub at each corner, which reads as an eyeliner flick or a wire. The
+        margin and the crease are both drawn with this, so both dissolve into
+        the canthi and the lid stays a fold of the eye rather than an object
+        laid on top of it.
         """
+        red, green, blue = colour or self.palette.outline
         grad = cairo.LinearGradient(cx - rx, 0.0, cx + rx, 0.0)
-        grad.add_color_stop_rgba(0.00, *self.palette.outline, 0.0)
-        grad.add_color_stop_rgba(0.20, *self.palette.outline, alpha)
-        grad.add_color_stop_rgba(0.80, *self.palette.outline, alpha)
-        grad.add_color_stop_rgba(1.00, *self.palette.outline, 0.0)
+        grad.add_color_stop_rgba(0.00, red, green, blue, 0.0)
+        grad.add_color_stop_rgba(0.18, red, green, blue, alpha)
+        grad.add_color_stop_rgba(0.82, red, green, blue, alpha)
+        grad.add_color_stop_rgba(1.00, red, green, blue, 0.0)
         cr.set_source(grad)
 
     def _paint_lids(self, cr: cairo.Context, shape: EyeShape,
@@ -1350,10 +1368,6 @@ class EyesView:
         # Under ~18 px of radius a crease is a dark bar, not a fold.
         fine = ry >= 18.0
 
-        cr.save()
-        _ellipse_path(cr, cx, cy, max(0.5, rx - 0.5), max(0.5, ry - 0.5))
-        cr.clip()
-
         # The upper lid is a fold of the eye's own material: it catches the
         # light on the margin, turns away into a crease, and lightens again
         # towards the brow. Without that fold it is white on white.
@@ -1361,28 +1375,28 @@ class EyesView:
         # The crease sits close to the margin, so the lid is mostly shadowed
         # and only a thin lip at the edge catches the light. A fold lit over
         # most of its height reads as a shell, not as skin over an eyeball.
-        crease = 0.66 + 0.06 * shut
+        crease = 0.66 + 0.28 * shut
         lip = mix(palette.sclera_hi, (1.0, 1.0, 1.0), 0.16)
         upper_fill = cairo.LinearGradient(cx, top, cx, max(up_apex, top + 1.0))
         upper_fill.add_color_stop_rgba(
-            0.00, *mix(palette.sclera_lo, palette.outline, 0.22), 1.0)
+            0.00, *mix(palette.sclera_lo, palette.outline, 0.30), 1.0)
         upper_fill.add_color_stop_rgba(
-            0.16, *mix(palette.sclera_hi, palette.sclera_lo,
-                       0.52 + 0.18 * shut), 1.0)
+            0.20, *mix(palette.sclera_hi, palette.sclera_lo, 0.62), 1.0)
         upper_fill.add_color_stop_rgba(
-            0.46, *mix(palette.sclera_hi, palette.sclera_lo,
-                       0.40 + 0.16 * shut), 1.0)
+            0.60, *mix(palette.sclera_hi, palette.sclera_lo,
+                       0.26 + 0.14 * shut), 1.0)
         upper_fill.add_color_stop_rgba(
-            crease, *mix(palette.sclera_lo, palette.outline, 0.30), 1.0)
+            crease, *mix(palette.sclera_lo, palette.outline,
+                         0.26 - 0.10 * shut), 1.0)
         upper_fill.add_color_stop_rgba(
-            crease + (1.0 - crease) * 0.55, *mix(lip, palette.sclera_lo, 0.22), 1.0)
+            crease + (1.0 - crease) * 0.55, *mix(lip, palette.sclera_lo, 0.15), 1.0)
         upper_fill.add_color_stop_rgba(1.00, *lip, 1.0)
         cr.set_source(upper_fill)
         cr.new_sub_path()
         cr.move_to(cx - rx, cy)
         self._lid_arc(cr, cx, cy, rx, upper_r, math.pi, math.tau)
-        cr.line_to(cx + rx, top)
-        cr.line_to(cx - rx, top)
+        # Back along the eye's own upper rim, so the fill needs no clip.
+        self._lid_arc(cr, cx, cy, rx, ry, 0.0, -math.pi, negative=True)
         cr.close_path()
         cr.fill()
 
@@ -1401,14 +1415,16 @@ class EyesView:
         cr.new_sub_path()
         cr.move_to(cx + rx, cy)
         self._lid_arc(cr, cx, cy, rx, lower_r, 0.0, math.pi)
-        cr.line_to(cx - rx, bottom)
-        cr.line_to(cx + rx, bottom)
+        self._lid_arc(cr, cx, cy, rx, ry, math.pi, 0.0, negative=True)
         cr.close_path()
         cr.fill()
 
         # A crease line appears as the upper lid travels, the way a real one
         # does; it is a soft band, never a second lash line.
         if fine and lid.upper > 0.22 and shut < 0.5:
+            cr.save()
+            _ellipse_path(cr, cx, cy, max(0.5, rx - 0.5), max(0.5, ry - 0.5))
+            cr.clip()
             self._fold_shade(cr, cx, rx,
                              0.10 * _smoothstep((lid.upper - 0.22) / 0.6))
             cr.set_line_width(max(1.6, ry * 0.090))
@@ -1418,13 +1434,10 @@ class EyesView:
                           math.pi * 1.10, math.pi * 1.90)
             cr.stroke()
             cr.set_line_cap(cairo.LINE_CAP_BUTT)
-        cr.restore()
+            cr.restore()
 
         # Shadow thrown by the upper lid onto the eyeball, following the
         # margin; the lower lid throws a much weaker one the other way.
-        cr.save()
-        self._aperture_path(cr, shape, lid)
-        cr.clip()
         depth = max(1.5, ry * 0.22)
         cast = cairo.LinearGradient(cx, up_apex, cx, up_apex + depth)
         cast.add_color_stop_rgba(0.00, *palette.outline, 0.32)
@@ -1432,13 +1445,7 @@ class EyesView:
         cast.add_color_stop_rgba(0.50, *palette.outline, 0.06)
         cast.add_color_stop_rgba(1.00, *palette.outline, 0.0)
         cr.set_source(cast)
-        cr.new_sub_path()
-        cr.move_to(cx - rx, cy)
-        self._lid_arc(cr, cx, cy, rx, upper_r, math.pi, math.tau)
-        cr.line_to(cx + rx, cy + depth)
-        self._lid_arc(cr, cx, cy + depth, rx, upper_r, math.tau, math.pi,
-                      negative=True)
-        cr.close_path()
+        self._aperture_path(cr, shape, lid)
         cr.fill()
 
         low_depth = max(1.0, ry * 0.12)
@@ -1446,18 +1453,13 @@ class EyesView:
         low_cast.add_color_stop_rgba(0.0, *palette.outline, 0.0)
         low_cast.add_color_stop_rgba(1.0, *palette.outline, 0.12)
         cr.set_source(low_cast)
-        cr.new_sub_path()
-        cr.move_to(cx + rx, cy)
-        self._lid_arc(cr, cx, cy, rx, lower_r, 0.0, math.pi)
-        cr.line_to(cx - rx, cy - low_depth)
-        self._lid_arc(cr, cx, cy - low_depth, rx, lower_r, math.pi, 0.0,
-                      negative=True)
-        cr.close_path()
+        self._aperture_path(cr, shape, lid)
         cr.fill()
-        cr.restore()
 
-        # The margin itself: a thin dark line with a light lip, so the lid
-        # reads as a fold of the eye rather than a shape pasted over it.
+        # The margin itself: a thin dark line, tinted with the eye's own
+        # material and fading into the canthi, so the lid reads as a fold of
+        # the eye rather than a wire laid across it.
+        lash = mix(palette.outline, palette.sclera_lo, 0.10)
         cr.save()
         _ellipse_path(cr, cx, cy, max(0.5, rx - 0.5), max(0.5, ry - 0.5))
         cr.clip()
@@ -1468,18 +1470,19 @@ class EyesView:
             cr.set_line_width(max(1.4, ry * 0.090))
             self._seam_path(cr, cx, cy, rx, sag)
             cr.stroke()
-            cr.set_source_rgba(*palette.sclera_hi, 0.36)
-            cr.set_line_width(1.0)
-            self._seam_path(cr, cx, cy + 1.5, rx, sag)
-            cr.stroke()
-            cr.set_source_rgba(*palette.outline, 0.54 + 0.20 * shut)
-            cr.set_line_width(max(1.1, ry * 0.028))
+            if shut > 0.45:
+                cr.set_source_rgba(*palette.sclera_hi, 0.36)
+                cr.set_line_width(1.0)
+                self._seam_path(cr, cx, cy + 1.5, rx, sag)
+                cr.stroke()
+            self._fold_shade(cr, cx, rx, 0.55 + 0.25 * shut, lash)
+            cr.set_line_width(max(1.1, ry * 0.026))
             self._seam_path(cr, cx, cy, rx, sag)
             cr.stroke()
             if fine and shut > 0.35:
                 # The fold above a closed eye, so it is not a blank egg.
-                self._fold_shade(cr, cx, rx, 0.08 * shut)
-                cr.set_line_width(max(2.0, ry * 0.085))
+                self._fold_shade(cr, cx, rx, 0.18 * shut)
+                cr.set_line_width(max(2.0, ry * 0.10))
                 cr.set_line_cap(cairo.LINE_CAP_ROUND)
                 cr.new_sub_path()
                 cr.move_to(cx - rx * 0.92, cy - ry * 0.26)
@@ -1490,25 +1493,19 @@ class EyesView:
                 cr.set_line_cap(cairo.LINE_CAP_BUTT)
         else:
             cr.set_line_width(max(1.2, ry * 0.026))
-            cr.set_source_rgba(*palette.outline, 0.55)
+            self._fold_shade(cr, cx, rx, 0.52, lash)
             cr.new_sub_path()
             cr.move_to(cx - rx, cy)
             self._lid_arc(cr, cx, cy, rx, upper_r, math.pi, math.tau)
             cr.stroke()
 
             cr.set_line_width(max(1.1, ry * 0.018))
-            cr.set_source_rgba(*palette.outline, 0.30)
+            self._fold_shade(cr, cx, rx, 0.26, lash)
             cr.new_sub_path()
             cr.move_to(cx + rx, cy)
             self._lid_arc(cr, cx, cy, rx, lower_r, 0.0, math.pi)
             cr.stroke()
 
-            cr.set_line_width(1.0)
-            cr.set_source_rgba(*palette.sclera_hi, 0.38)
-            cr.new_sub_path()
-            cr.move_to(cx + rx, cy + 1.5)
-            self._lid_arc(cr, cx, cy + 1.5, rx, lower_r, 0.0, math.pi)
-            cr.stroke()
         cr.restore()
 
     # -- iris -------------------------------------------------------------- #
@@ -1976,9 +1973,10 @@ class App:
     def _advance(self, now: float) -> bool:
         """One animation step. Returns True while frames are still needed."""
         interval = 1.0 / self.config.fps
-        if self.view.slow_pose:
-            # A blink, doze or squint moves slower than the gaze, so 60 Hz
-            # is wasted work: lid frames run at 30 Hz (S3).
+        if self.view.slow_pose or self.view.drifting:
+            # Lids and the idle drift move slowly, so 60 Hz is wasted work:
+            # they run at 30 Hz (S3/N1), while the gaze follows the pointer
+            # at the configured rate.
             interval = max(interval, self.MOOD_STEP)
         if now - self._last_update < interval * 0.9 and self._fade_start is None:
             return True
