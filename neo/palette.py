@@ -1,0 +1,174 @@
+"""Themes: what the eyes are made of in each colour scheme."""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from .colour import luminance, mix, parse_hex, saturation, shade
+from .paths import XDG_CONFIG_HOME
+from .util import log
+
+if TYPE_CHECKING:  # config imports this module for the theme names
+    from .config import Config
+
+BUILTIN_THEMES = {
+    "default": ("#4aa3ff", "#ffffff", "#e6eef8", "#0b1220"),
+    "matrix": ("#5dff9b", "#f2fff6", "#cfe9d9", "#04120a"),
+    "midnight": ("#8b9cff", "#f4f6ff", "#d9def7", "#090c1c"),
+    "mono": ("#cfcfcf", "#ffffff", "#e4e4e4", "#101010"),
+    "amber": ("#ffb454", "#fff9f0", "#f0e3cd", "#1b1206"),
+    "rose": ("#ff6f9c", "#fff6f8", "#f4dde4", "#1c0a10"),
+}
+THEME_NAMES = ("auto", "omarchy", *BUILTIN_THEMES)
+
+# NEO's iris is emerald first; a theme tints it instead of replacing it.
+EMERALD = (0.09, 0.62, 0.38)
+IRIS_ACCENT = 0.18       # how much of the theme accent reaches the iris
+IRIS_ACCENT_NEUTRAL = 0.55   # grey themes keep more of their own colour
+
+
+def iris_material(accent):
+    """Return (base, inner light, deep edge, bounce light) for the iris.
+
+    The accent is mixed *into* the emerald, so every theme still reads as
+    NEO. A near-grey accent (``mono``) would vanish under a 30% mix, so it
+    keeps a larger share and the iris becomes a pale mineral green.
+    """
+    keep = IRIS_ACCENT_NEUTRAL if saturation(accent) < 0.18 else IRIS_ACCENT
+    base = mix(EMERALD, accent, keep)
+    return (
+        base,
+        mix(base, (1.0, 1.0, 1.0), 0.46),
+        shade(mix(base, (0.0, 0.0, 0.0), 0.18), 0.34),
+        mix(accent, (1.0, 1.0, 1.0), 0.52),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Palette:
+    name: str
+    accent: tuple
+    iris_base: tuple
+    iris_hi: tuple
+    iris_lo: tuple
+    iris_rim: tuple
+    sclera_hi: tuple
+    sclera_lo: tuple
+    outline: tuple
+    pupil: tuple
+
+
+def _omarchy_colors() -> dict | None:
+    path = omarchy_colors_path()
+    if path is None:
+        return None
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+
+
+def omarchy_colors_path() -> Path | None:
+    for path in (
+        Path.home() / ".local/state/omarchy/current/theme/colors.toml",
+        XDG_CONFIG_HOME / "omarchy/current/theme/colors.toml",
+    ):
+        if path.is_file():
+            return path
+    for name_file in (
+        Path.home() / ".local/state/omarchy/current/theme.name",
+        XDG_CONFIG_HOME / "omarchy/current/theme.name",
+    ):
+        if not name_file.is_file():
+            continue
+        try:
+            name = name_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not name:
+            continue
+        for root in (
+            XDG_CONFIG_HOME / "omarchy/themes",
+            Path.home() / ".local/share/omarchy/themes",
+            Path("/usr/share/omarchy/themes"),
+        ):
+            path = root / name / "colors.toml"
+            if path.is_file():
+                return path
+    return None
+
+
+def omarchy_signature() -> tuple:
+    """Changes when the desktop theme switches, so 'auto' can follow it."""
+    paths = [
+        Path.home() / ".local/state/omarchy/current/theme.name",
+        XDG_CONFIG_HOME / "omarchy/current/theme.name",
+        omarchy_colors_path(),
+    ]
+    signature = []
+    for path in paths:
+        if path is None:
+            continue
+        try:
+            signature.append((str(path), path.stat().st_mtime_ns))
+        except OSError:
+            pass
+    return tuple(signature)
+
+
+def _omarchy_base(colors: dict):
+    accent = parse_hex(str(colors.get("accent") or "#4aa3ff"))
+    background = parse_hex(str(colors.get("background") or "#000000"))
+    foreground = parse_hex(str(colors.get("foreground") or "#ffffff"))
+    if luminance(background) > 0.5:  # light theme
+        sclera_hi = (1.0, 1.0, 1.0)
+        sclera_lo = mix((0.92, 0.92, 0.95), accent, 0.12)
+    else:
+        sclera_hi = mix((1.0, 1.0, 1.0), accent, 0.04)
+        sclera_lo = mix((0.86, 0.89, 0.93), accent, 0.12)
+    outline = background if luminance(background) <= luminance(foreground) else foreground
+    outline = shade(outline, 0.55) if luminance(outline) > 0.04 else outline
+    return accent, sclera_hi, sclera_lo, outline
+
+
+def build_palette(config: Config) -> Palette:
+    name = config.theme
+    base = None
+    if name in ("auto", "omarchy"):
+        colors = _omarchy_colors()
+        if colors:
+            accent, sclera_hi, sclera_lo, outline = _omarchy_base(colors)
+            base = (accent, sclera_hi, sclera_lo, outline)
+            name = "omarchy"
+        elif name == "omarchy":
+            log("no Omarchy theme found, falling back to the default palette")
+    if base is None:
+        accent, sclera_hi, sclera_lo, outline = BUILTIN_THEMES.get(
+            name, BUILTIN_THEMES["default"]
+        )
+        accent = parse_hex(accent)
+        sclera_hi = parse_hex(sclera_hi)
+        sclera_lo = parse_hex(sclera_lo)
+        outline = parse_hex(outline)
+        base = (accent, sclera_hi, sclera_lo, outline)
+        if name not in BUILTIN_THEMES:
+            name = "default"
+    if config.accent:
+        base = (parse_hex(config.accent), *base[1:])
+    accent, sclera_hi, sclera_lo, outline = base
+    iris_base, iris_hi, iris_lo, iris_rim = iris_material(accent)
+    return Palette(
+        name=name,
+        accent=accent,
+        iris_base=iris_base,
+        iris_hi=iris_hi,
+        iris_lo=iris_lo,
+        iris_rim=iris_rim,
+        sclera_hi=sclera_hi,
+        sclera_lo=sclera_lo,
+        outline=outline,
+        pupil=shade(outline, 0.6),
+    )

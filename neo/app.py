@@ -1,0 +1,618 @@
+"""App: the window, the layer surface, the idle loop and the socket."""
+
+from __future__ import annotations
+
+import os
+import signal
+import socket
+import sys
+import time
+from pathlib import Path
+
+import cairo
+
+from . import APP_NAME, VERSION
+from .config import (Config, _coerce, apply_overrides, load_config,
+                     parse_size, update_config_file)
+from .control import HELP
+from .gtk import GLib, GLibUnix, Gdk, Gtk, Gtk4LayerShell
+from .hyprland import HyprCursor, WindowTracker
+from .palette import build_palette, omarchy_signature
+from .paths import CONTROL_SOCKET, RUNTIME_DIR
+from .util import _smoothstep, log
+from .view import EyesView
+
+
+# --------------------------------------------------------------------------- #
+#  Application
+# --------------------------------------------------------------------------- #
+
+
+class App:
+    FADE_TIME = 0.25   # s, fade after a mode switch (E5)
+    MOOD_STEP = 1.0 / 30.0   # s, lid frames (S3): 30 Hz is smooth for them
+
+    def __init__(self, config: Config, config_path: Path, overrides: dict,
+                 demo: bool = False, duration: float = 0.0) -> None:
+        self.config = config
+        self.config_path = config_path
+        self.overrides = overrides
+        self.palette = build_palette(config)
+        self.cursor = HyprCursor()
+        self.tracker = WindowTracker("neo-eyes")
+        self.view = EyesView(config, self.palette, self.cursor, self.tracker, demo)
+        self.duration = duration
+
+        self.window: Gtk.Window
+        self.area: Gtk.DrawingArea
+        self.loop = GLib.MainLoop()
+        self._server: socket.socket | None = None
+        self._quitting = False
+        self._mtime = self._stat_config()
+        self._next_stat = 0.0
+        self._next_track = 0.0
+        self._last_update = 0.0
+        self._theme_sig = omarchy_signature()
+        self._fullscreen_monitor = None
+        self._home_monitor = None
+        self._fade_start: float | None = None
+        self._input_key: tuple | None = None
+        self._tick_source: int | None = None
+        self._idle_poll: int | None = None
+        self.tick_ms = 0.0
+
+    # -- lifecycle --------------------------------------------------------- #
+
+    def run(self) -> int:
+        Gtk.init()
+        if not Gtk4LayerShell.is_supported():
+            log("gtk4-layer-shell is not supported on this compositor")
+            return 1
+        if not self._acquire_control_socket():
+            return 1
+
+        self._build_window()
+        self._home_monitor = self._pointer_monitor()
+        self._apply_window_state()
+        self._built_key = (self.config.mode, self.config.interactive)
+        self.area.set_opacity(self.config.opacity)
+        self.window.present()
+        self._apply_input_region()
+
+        GLib.timeout_add(400, self._track_window)
+        GLib.timeout_add_seconds(5, self._track_window_periodic)
+        GLib.timeout_add(500, self._watch_config)
+        if self.duration > 0:
+            GLib.timeout_add(int(self.duration * 1000), self._on_duration)
+
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signum, self._on_quit_signal)
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGHUP, self._on_reload_signal)
+
+        try:
+            self.loop.run()
+        finally:
+            self._release_control_socket()
+        return 0
+
+    def _build_window(self) -> None:
+        """Create the surface and its widgets; present() is the caller's job."""
+        self.window = Gtk.Window()
+        self.window.set_title(APP_NAME)
+        Gtk4LayerShell.init_for_window(self.window)
+        Gtk4LayerShell.set_namespace(self.window, "neo-eyes")
+        Gtk4LayerShell.set_layer(self.window, Gtk4LayerShell.Layer.OVERLAY)
+
+        self.area = Gtk.DrawingArea()
+        self.area.set_draw_func(self.view.draw)
+        self.window.set_child(self.area)
+        self.window.connect("realize", lambda *_: self._apply_input_region())
+        self.window.connect("map", lambda *_: self._apply_input_region())
+
+        key_controller = Gtk.EventControllerKey()
+        key_controller.connect("key-pressed", self._on_key)
+        self.window.add_controller(key_controller)
+
+        click_controller = Gtk.GestureClick()
+        click_controller.connect("pressed", self._on_click)
+        self.area.add_controller(click_controller)
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(b"window { background: transparent; }")
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
+        self._tick_source = None
+        self._stop_idle_poll()
+        self._start_tick()
+
+    def _start_tick(self) -> None:
+        """Drive animation from the frame clock only while something moves."""
+        if self._tick_source is None:
+            self._tick_source = self.area.add_tick_callback(self._on_tick)
+
+    def _start_idle_poll(self) -> None:
+        if self._idle_poll is None:
+            self._idle_poll = GLib.timeout_add(100, self._on_idle_poll)
+
+    def _stop_idle_poll(self) -> None:
+        if self._idle_poll is not None:
+            GLib.source_remove(self._idle_poll)
+            self._idle_poll = None
+
+    def _apply_window_state(self) -> None:
+        """Anchors, layer-shell zone, keyboard mode, size and monitor."""
+        fullscreen = self.config.mode == "fullscreen"
+        self._apply_placement()
+        # Zone 0 puts a fullscreen surface inside the area the panels reserved,
+        # so the bar and other panels stay visible (A2).
+        Gtk4LayerShell.set_exclusive_zone(self.window, 0 if fullscreen else -1)
+        keyboard = Gtk4LayerShell.KeyboardMode.NONE
+        if fullscreen and self.config.interactive:
+            keyboard = Gtk4LayerShell.KeyboardMode.ON_DEMAND
+        Gtk4LayerShell.set_keyboard_mode(self.window, keyboard)
+
+        if fullscreen:
+            if self._fullscreen_monitor is None:
+                self._fullscreen_monitor = self._pointer_monitor()
+            monitor = self._fullscreen_monitor or self._home_monitor
+            width = height = -1
+            if monitor is not None:
+                Gtk4LayerShell.set_monitor(self.window, monitor)
+                geometry = monitor.get_geometry()
+                width, height = self.view.fit_to_area(
+                    float(geometry.width), float(geometry.height)
+                )
+            else:
+                log("no monitor to fill; keeping the configured size")
+            self.window.set_default_size(width, height)
+            self.area.set_size_request(width, height)
+        else:
+            self._fullscreen_monitor = None
+            self.view.clear_design()
+            if self.config.monitor:
+                self._apply_monitor()
+            elif self._home_monitor is not None:
+                Gtk4LayerShell.set_monitor(self.window, self._home_monitor)
+            self._apply_size()
+        self._input_key = None
+
+    def _apply_mode(self) -> None:
+        """Switch between overlay and fullscreen.
+
+        The keyboard mode of a layer surface cannot change after it is mapped,
+        so a switch that changes it rebuilds the surface instead (A5/A6).
+        """
+        key = (self.config.mode, self.config.interactive)
+        if key == getattr(self, "_built_key", None):
+            self._apply_input_region()
+            return
+        old = self.window
+        self._build_window()
+        self._apply_window_state()
+        self._built_key = key
+        if self.config.reduced_motion:
+            self._fade_start = None
+            self.area.set_opacity(self.config.opacity)
+        else:
+            self._fade_start = time.monotonic()
+            self.area.set_opacity(0.0)
+        self.window.present()
+        self._apply_input_region()
+        if old is not None:
+            old.destroy()
+
+    def _pointer_monitor(self):
+        """The monitor under the pointer, else the first one (Q4)."""
+        display = Gdk.Display.get_default()
+        if display is None:
+            return None
+        monitors = display.get_monitors()
+        pointer = self.view.pointer or self.cursor.pos()
+        if pointer is not None and hasattr(display, "get_monitor_at_point"):
+            try:
+                monitor = display.get_monitor_at_point(pointer[0], pointer[1])
+            except (TypeError, AttributeError):
+                monitor = None
+            if monitor is not None:
+                return monitor
+        if monitors.get_n_items() > 0:
+            return monitors.get_item(0)
+        return None
+
+    def _on_quit_signal(self) -> bool:
+        self.quit()
+        return False
+
+    def _on_key(self, _controller, keyval, _keycode, _state) -> bool:
+        if keyval == Gdk.KEY_Escape and self.config.mode == "fullscreen":
+            self._set("mode", "overlay")
+            return True
+        return False
+
+    def _on_click(self, gesture, presses: int, _x: float, _y: float) -> None:
+        if gesture.get_current_button() != 1:
+            return
+        self.view.squint()
+        if self.config.mode == "fullscreen" and presses >= 2:
+            self._set("mode", "overlay")
+
+    def _on_duration(self) -> bool:
+        self.quit()
+        return False
+
+    def _on_reload_signal(self) -> bool:
+        self.reload()
+        return False
+
+    def quit(self) -> None:
+        if self._quitting:
+            return
+        self._quitting = True
+        self.loop.quit()
+
+    def _on_tick(self, _widget, _clock) -> bool:
+        if self._advance(time.monotonic()):
+            return True
+        self._tick_source = None      # returning False stops the frame clock
+        self._start_idle_poll()
+        return False
+
+    def _on_idle_poll(self) -> bool:
+        self._idle_poll = None
+        if self._advance(time.monotonic()):
+            self._start_tick()
+            return False
+        return True
+
+    def _advance(self, now: float) -> bool:
+        """One animation step. Returns True while frames are still needed."""
+        interval = 1.0 / self.config.fps
+        if self.view.slow_pose or self.view.drifting:
+            # Lids and the idle drift move slowly, so 60 Hz is wasted work:
+            # they run at 30 Hz (S3/N1), while the gaze follows the pointer
+            # at the configured rate.
+            interval = max(interval, self.MOOD_STEP)
+        if now - self._last_update < interval * 0.9 and self._fade_start is None:
+            return True
+        dt = 0.0 if self._last_update == 0.0 else min(0.12, now - self._last_update)
+        self._last_update = now
+        tick_start = time.perf_counter()
+        active = self.view.tick(now, dt)
+        tick_cost = (time.perf_counter() - tick_start) * 1000.0
+        self.tick_ms = (tick_cost if not self.tick_ms
+                        else self.tick_ms * 0.9 + tick_cost * 0.1)
+        if self.view.blinking:
+            # Keep the clock alive: an unchanged instant at the start of a
+            # blink must not drop us back to the 100 ms idle poll.
+            active = True
+        if active:
+            self.area.queue_draw()
+        if self._drive_fade(now):
+            active = True
+        self._refresh_input_region()
+        return active
+
+    def _drive_fade(self, now: float) -> bool:
+        """Fade in after a mode switch (E5), unless reduced_motion is set.
+
+        Returns True while the fade is still running.
+        """
+        if self._fade_start is None:
+            return False
+        elapsed = now - self._fade_start
+        if self.config.reduced_motion or elapsed >= self.FADE_TIME:
+            self._fade_start = None
+            self.area.set_opacity(self.config.opacity)
+            return False
+        self.area.set_opacity(self.config.opacity * _smoothstep(elapsed / self.FADE_TIME))
+        return True
+
+    def _refresh_input_region(self) -> None:
+        """Keep the interactive hit area glued to the eyes as the window resizes."""
+        if not (self.config.mode == "fullscreen" and self.config.interactive):
+            return
+        key = (self.config.mode, self.config.click_through,
+               self.config.interactive, self.view.width, self.view.height,
+               self.view.origin,
+               self.window.get_width(), self.window.get_height())
+        if key != self._input_key:
+            self._apply_input_region()
+
+    # -- settings ---------------------------------------------------------- #
+
+    def _stat_config(self) -> int | None:
+        try:
+            return self.config_path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _watch_config(self) -> bool:
+        now = time.monotonic()
+        if now < self._next_stat:
+            return True
+        self._next_stat = now + 1.0
+        mtime = self._stat_config()
+        if mtime is not None and mtime != self._mtime:
+            self._mtime = mtime
+            self.reload()
+        if self.config.theme in ("auto", "omarchy") and "theme" not in self.overrides:
+            signature = omarchy_signature()
+            if signature != self._theme_sig:
+                self._theme_sig = signature
+                self.palette = build_palette(self.config)
+                self.view.palette = self.palette
+                self.area.queue_draw()
+        return True
+
+    def reload(self) -> None:
+        config = apply_overrides(load_config(self.config_path), self.overrides)
+        self.apply(config)
+
+    def apply(self, config: Config) -> None:
+        old = self.config
+        self.config = config
+        self.view.config = config
+
+        if (config.theme, config.accent) != (old.theme, old.accent):
+            self.palette = build_palette(config)
+            self.view.palette = self.palette
+            self.area.queue_draw()
+
+        mode_changed = (config.mode, config.interactive) != (
+            old.mode, old.interactive
+        )
+        if mode_changed:
+            self._apply_mode()
+        elif config.mode == "fullscreen":
+            if (config.eye_ratio, config.spread, config.max_eye, config.pupil) != (
+                old.eye_ratio, old.spread, old.max_eye, old.pupil
+            ):
+                # The surface is cut to the eyes, so a new shape is a new size.
+                self._apply_window_state()
+            elif config.click_through != old.click_through:
+                self._apply_input_region()
+        else:
+            if config.size != old.size:
+                self._apply_size()
+            if (config.position, config.margin) != (old.position, old.margin):
+                self._apply_placement()
+            if config.monitor != old.monitor:
+                self._apply_monitor()
+
+        if config.opacity != old.opacity and self._fade_start is None:
+            self.area.set_opacity(config.opacity)
+        if config.click_through != old.click_through:
+            self._apply_input_region()
+        if config.blink != old.blink and not config.blink:
+            self.view.openness = 1.0
+            self.area.queue_draw()
+        if (config.size, config.position, config.margin) != (
+            old.size, old.position, old.margin
+        ):
+            GLib.timeout_add(600, self._track_window)
+
+    def _apply_size(self) -> None:
+        if self.config.mode == "fullscreen":
+            return
+        width, height = parse_size(self.config.size)
+        self.area.set_size_request(width, height)
+        self.window.set_default_size(width, height)
+        GLib.idle_add(self._apply_input_region)
+
+    def _apply_input_region(self) -> None:
+        """Empty by default: the eyes are click-through.
+
+        In fullscreen with ``interactive`` on, only the eyes themselves take
+        input, so a double click or Escape can leave the mode (A5/A6).
+        """
+        surface = self.window.get_surface()
+        if surface is None:
+            return
+        width, height = surface.get_width(), surface.get_height()
+        region = cairo.Region()
+        if not self.config.click_through:
+            region = cairo.Region(cairo.RectangleInt(0, 0, width, height))
+        elif self.config.mode == "fullscreen" and self.config.interactive:
+            for shape in self.view.shapes():
+                x1, y1, x2, y2 = shape.bounds()
+                pad = max(6.0, shape.ry * 0.08)
+                region.union(cairo.RectangleInt(
+                    int(x1 - pad - self.view.origin[0]),
+                    int(y1 - pad - self.view.origin[1]),
+                    int(x2 - x1 + 2 * pad), int(y2 - y1 + 2 * pad),
+                ))
+        self._input_key = (self.config.mode, self.config.click_through,
+                           self.config.interactive,
+                           self.view.width, self.view.height,
+                           self.window.get_width(), self.window.get_height())
+        surface.set_input_region(region)
+
+    def _apply_placement(self) -> None:
+        window = self.window
+        edges = (
+            Gtk4LayerShell.Edge.TOP, Gtk4LayerShell.Edge.BOTTOM,
+            Gtk4LayerShell.Edge.LEFT, Gtk4LayerShell.Edge.RIGHT,
+        )
+        for edge in edges:
+            Gtk4LayerShell.set_anchor(window, edge, False)
+            Gtk4LayerShell.set_margin(window, edge, 0)
+        if self.config.mode == "fullscreen":
+            # Anchoring nothing centres the surface on the output, and it is
+            # only as large as the eyes, so nothing else is covered (N7).
+            return
+        if self.config.position == "top":
+            Gtk4LayerShell.set_anchor(window, Gtk4LayerShell.Edge.TOP, True)
+            Gtk4LayerShell.set_margin(
+                window, Gtk4LayerShell.Edge.TOP, self.config.margin
+            )
+        elif self.config.position == "bottom":
+            Gtk4LayerShell.set_anchor(window, Gtk4LayerShell.Edge.BOTTOM, True)
+            Gtk4LayerShell.set_margin(
+                window, Gtk4LayerShell.Edge.BOTTOM, self.config.margin
+            )
+
+    def _apply_monitor(self) -> None:
+        name = self.config.monitor
+        if not name:
+            return
+        display = Gdk.Display.get_default()
+        monitors = display.get_monitors()
+        for index in range(monitors.get_n_items()):
+            monitor = monitors.get_item(index)
+            if monitor.get_connector() == name:
+                Gtk4LayerShell.set_monitor(self.window, monitor)
+                return
+        log(f"monitor {name!r} not found")
+
+    def _track_window(self) -> bool:
+        self.tracker.refresh()
+        return False
+
+    def _track_window_periodic(self) -> bool:
+        self.tracker.refresh()
+        return True
+
+    # -- control socket ---------------------------------------------------- #
+
+    def _acquire_control_socket(self) -> bool:
+        RUNTIME_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if CONTROL_SOCKET.exists():
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.4)
+                    probe.connect(str(CONTROL_SOCKET))
+                    probe.sendall(b"ping")
+                    if probe.recv(16).strip() == b"pong":
+                        print(f"{APP_NAME} is already running", file=sys.stderr)
+                        return False
+            except OSError:
+                pass
+            try:
+                CONTROL_SOCKET.unlink()
+            except OSError:
+                pass
+        try:
+            self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._server.bind(str(CONTROL_SOCKET))
+            self._server.listen(4)
+        except OSError as error:
+            log(f"cannot create control socket: {error}")
+            return False
+        GLib.io_add_watch(
+            self._server.fileno(), GLib.IOCondition.IN, self._on_connection
+        )
+        return True
+
+    def _release_control_socket(self) -> None:
+        if self._server is not None:
+            try:
+                self._server.close()
+            except OSError:
+                pass
+            self._server = None
+        try:
+            CONTROL_SOCKET.unlink()
+        except OSError:
+            pass
+
+    def _on_connection(self, _fd: int, _condition) -> bool:
+        try:
+            connection, _ = self._server.accept()
+        except OSError:
+            return True
+        try:
+            connection.settimeout(0.3)
+            request = connection.recv(4096).decode("utf-8", "replace").strip()
+            reply = self.handle(request)
+            connection.sendall((reply + "\n").encode())
+        except OSError:
+            pass
+        finally:
+            connection.close()
+        return True
+
+    def handle(self, request: str) -> str:
+        parts = request.split()
+        if not parts:
+            return HELP
+        command = parts[0].lower()
+        arguments = parts[1:]
+
+        if command in ("help", "?"):
+            return HELP
+        if command == "ping":
+            return "pong"
+        if command == "status":
+            return self._status()
+        if command == "quit":
+            GLib.idle_add(self.quit)
+            return "bye"
+        if command == "reload":
+            self.reload()
+            return "reloaded"
+        if command in ("fullscreen", "overlay"):
+            self._set("mode", command)
+            return f"mode = {command}"
+
+        if command in ("theme", "accent", "size", "eye_ratio", "spread",
+                       "pupil", "max_eye", "position", "margin",
+                       "fps", "opacity", "blink", "wander", "shadow",
+                       "click_through", "mode", "interactive",
+                       "reduced_motion", "sleep_after", "reactive",
+                       "monitor"):
+            if not arguments:
+                return f"error: {command} needs a value"
+            raw = " ".join(arguments)
+            try:
+                value = _coerce(command, raw)
+            except (TypeError, ValueError) as error:
+                return f"error: {error}"
+            self._set(command, value)
+            shown = ("on" if value else "off") if isinstance(value, bool) else value
+            return f"{command} = {shown if shown != '' else 'auto'}"
+
+        return f"error: unknown command {command!r} (try 'help')"
+
+    def _set(self, key: str, value) -> None:
+        try:
+            update_config_file(self.config_path, {key: value})
+            self._mtime = self._stat_config()
+        except OSError as error:
+            log(f"cannot save config: {error}")
+        config = apply_overrides(load_config(self.config_path), self.overrides)
+        setattr(config, key, value)
+        self.apply(config)
+
+    def _status(self) -> str:
+        config = self.config
+        rect = self.tracker.rect
+        pointer = self.view.pointer
+        lines = [
+            f"{APP_NAME} {VERSION}  (pid {os.getpid()})",
+            f"theme     {self.palette.name}",
+            f"size      {config.size}",
+            f"mode      {config.mode} (interactive {'on' if config.interactive else 'off'}"
+            f", surface {self.window.get_width()}x{self.window.get_height()})",
+            f"shape     eye_ratio {config.eye_ratio:g}  spread {config.spread:g}  "
+            f"pupil {config.pupil:g}  max_eye {config.max_eye or 'none'}",
+            f"position  {config.position} (margin {config.margin})",
+            f"fps       {config.fps}",
+            f"opacity   {config.opacity:g}",
+            f"blink     {'on' if config.blink else 'off'}",
+            f"mood      {'sleeping' if self.view.sleeping else 'awake'} "
+            f"(idle {self.view.idle:.0f}s)",
+            f"wander    {'on' if config.wander else 'off'}",
+            f"shadow    {'on' if config.shadow else 'off'}",
+            f"clickthru {'on' if config.click_through else 'off'}",
+            f"monitor   {config.monitor or 'auto'}",
+            f"rect      {rect}",
+            f"frames    {self.view.frames} "
+            f"(draw {self.view.draw_ms:.2f} ms, tick {self.tick_ms:.2f} ms)",
+            f"cursor    {pointer if pointer else 'unknown'}",
+        ]
+        if pointer is None and self.cursor.error:
+            lines.append(f"cursor error: {self.cursor.error}")
+        return "\n".join(lines)

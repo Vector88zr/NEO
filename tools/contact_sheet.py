@@ -6,17 +6,18 @@ Everything is drawn at 1:1 — no resampling anywhere — so what you see is
 exactly what the app paints. The sheets are the manual half of AC-5.
 """
 import argparse
-import importlib.util
 import sys
 from pathlib import Path
 
 import cairo
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("ne", ROOT / "neo_eyes.py")
-ne = importlib.util.module_from_spec(spec)
-sys.modules["ne"] = ne          # dataclasses need the module to be findable
-spec.loader.exec_module(ne)
+sys.path.insert(0, str(ROOT))
+
+from neo.config import Config  # noqa: E402
+from neo.hyprland import HyprCursor, WindowTracker  # noqa: E402
+from neo.palette import build_palette  # noqa: E402
+from neo.view import EyesView  # noqa: E402
 
 BG = (0.055, 0.062, 0.082)
 INK = (0.62, 0.66, 0.74)
@@ -31,9 +32,9 @@ SIZES = [(80, 60), (110, 64), (170, 90), (240, 120), (360, 170), (798, 296)]
 
 
 def make(size, theme="midnight", **kwargs):
-    config = ne.Config(theme=theme, **kwargs)
-    view = ne.EyesView(config, ne.build_palette(config), ne.HyprCursor(),
-                       ne.WindowTracker("neo-eyes"))
+    config = Config(theme=theme, **kwargs)
+    view = EyesView(config, build_palette(config), HyprCursor(),
+                       WindowTracker("neo-eyes"))
     view.width, view.height = float(size[0]), float(size[1])
     return view
 
