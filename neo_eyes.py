@@ -1320,6 +1320,20 @@ class EyesView:
                     cx + rx * 0.45, cy + sag * 1.35,
                     cx + rx, cy)
 
+    def _fold_shade(self, cr: cairo.Context, cx: float, rx: float,
+                    alpha: float) -> None:
+        """A lid shade that fades out at both canthi.
+
+        Stroked at a constant alpha it would end in a blunt stub at each
+        corner, which reads as an eyeliner flick rather than a crease.
+        """
+        grad = cairo.LinearGradient(cx - rx, 0.0, cx + rx, 0.0)
+        grad.add_color_stop_rgba(0.00, *self.palette.outline, 0.0)
+        grad.add_color_stop_rgba(0.20, *self.palette.outline, alpha)
+        grad.add_color_stop_rgba(0.80, *self.palette.outline, alpha)
+        grad.add_color_stop_rgba(1.00, *self.palette.outline, 0.0)
+        cr.set_source(grad)
+
     def _paint_lids(self, cr: cairo.Context, shape: EyeShape,
                     lid: Lid) -> None:
         """The lid surfaces, their cast shadow, the margin and the crease."""
@@ -1351,10 +1365,13 @@ class EyesView:
         lip = mix(palette.sclera_hi, (1.0, 1.0, 1.0), 0.16)
         upper_fill = cairo.LinearGradient(cx, top, cx, max(up_apex, top + 1.0))
         upper_fill.add_color_stop_rgba(
-            0.00, *mix(palette.sclera_hi, palette.sclera_lo,
-                       0.50 + 0.20 * shut), 1.0)
+            0.00, *mix(palette.sclera_lo, palette.outline, 0.22), 1.0)
         upper_fill.add_color_stop_rgba(
-            0.42, *mix(palette.sclera_hi, palette.sclera_lo, 0.40), 1.0)
+            0.16, *mix(palette.sclera_hi, palette.sclera_lo,
+                       0.52 + 0.18 * shut), 1.0)
+        upper_fill.add_color_stop_rgba(
+            0.46, *mix(palette.sclera_hi, palette.sclera_lo,
+                       0.40 + 0.16 * shut), 1.0)
         upper_fill.add_color_stop_rgba(
             crease, *mix(palette.sclera_lo, palette.outline, 0.30), 1.0)
         upper_fill.add_color_stop_rgba(
@@ -1391,14 +1408,16 @@ class EyesView:
 
         # A crease line appears as the upper lid travels, the way a real one
         # does; it is a soft band, never a second lash line.
-        if fine and lid.upper > 0.22:
-            cr.set_source_rgba(*palette.outline,
-                               0.09 * _smoothstep((lid.upper - 0.22) / 0.6))
+        if fine and lid.upper > 0.22 and shut < 0.5:
+            self._fold_shade(cr, cx, rx,
+                             0.10 * _smoothstep((lid.upper - 0.22) / 0.6))
             cr.set_line_width(max(1.6, ry * 0.090))
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
             cr.new_sub_path()
             self._lid_arc(cr, cx, cy, rx * 0.95, upper_r + ry * 0.26,
-                          math.pi * 1.12, math.pi * 1.88)
+                          math.pi * 1.10, math.pi * 1.90)
             cr.stroke()
+            cr.set_line_cap(cairo.LINE_CAP_BUTT)
         cr.restore()
 
         # Shadow thrown by the upper lid onto the eyeball, following the
@@ -1459,14 +1478,16 @@ class EyesView:
             cr.stroke()
             if fine and shut > 0.35:
                 # The fold above a closed eye, so it is not a blank egg.
-                cr.set_source_rgba(*palette.outline, 0.07 * shut)
+                self._fold_shade(cr, cx, rx, 0.08 * shut)
                 cr.set_line_width(max(2.0, ry * 0.085))
+                cr.set_line_cap(cairo.LINE_CAP_ROUND)
                 cr.new_sub_path()
                 cr.move_to(cx - rx * 0.92, cy - ry * 0.26)
                 cr.curve_to(cx - rx * 0.42, cy - ry * 0.42,
                             cx + rx * 0.42, cy - ry * 0.42,
                             cx + rx * 0.92, cy - ry * 0.26)
                 cr.stroke()
+                cr.set_line_cap(cairo.LINE_CAP_BUTT)
         else:
             cr.set_line_width(max(1.2, ry * 0.026))
             cr.set_source_rgba(*palette.outline, 0.55)
@@ -2527,6 +2548,14 @@ def selfcheck(stream=sys.stdout) -> int:
     # A closed eye: the lids meet, and nothing of the iris or pupil shows.
     view.openness_eyes = [0.0, 0.0]
     closed = render(view)
+
+    # Small eyes have their own LODs; they still must not leak pixels.
+    tiny = cairo.ImageSurface(cairo.FORMAT_ARGB32, 104, 76)
+    tiny_view = rest_view()
+    tiny_view.width, tiny_view.height = 104.0, 76.0
+    tiny_view.openness_eyes = [0.6, 0.6]
+    tiny_view.draw(None, cairo.Context(tiny), 104, 76)
+    tiny.flush()
     data, stride = pixels(closed)
     darkest = 1.0
     for shape in shapes:
@@ -2547,23 +2576,59 @@ def selfcheck(stream=sys.stdout) -> int:
     check(darkest > 0.25,
           f"S2: the closed eye still shows the pupil (darkest {darkest:.2f})")
 
-    # The margin line has to be a line, not a hairline that vanishes.
-    check(max(1.2, shapes[0].ry * 0.026) >= 1.2,
-          "S2: the eyelid margin is thinner than 1.2 px")
+    # The margin has to be a visible line, not a hairline that vanishes:
+    # across a shut eye it must be dark and span the width of the eye.
+    data, stride = pixels(closed)
+    dark_run = 0
+    for shape in shapes:
+        centre = int(shape.cy)
+        thinnest = 1.0
+        span = 0
+        for y in range(centre - 4, centre + 5):
+            row = data[y * stride:(y + 1) * stride]
+            dark = 0
+            for x in range(max(0, int(shape.cx - shape.rx)),
+                           min(360, int(shape.cx + shape.rx)) + 1):
+                blue, green, red, alpha = (row[4 * x + offset]
+                                           for offset in range(4))
+                if alpha < 200:
+                    continue
+                value = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0
+                thinnest = min(thinnest, value)
+                if value < 0.55:
+                    dark += 1
+            span = max(span, dark)
+        check(thinnest < 0.62 and span >= shape.rx * 1.2,
+              f"S2: the shut margin is not a line (min {thinnest:.2f}, "
+              f"{span} px of {shape.rx * 2:.0f})")
+        dark_run += span
+    check(dark_run > 0, "S2: no margin was drawn at all")
+
+    # Iris texture must switch off below the LOD, or tiny eyes look dirty.
+    check(not view._iris_detail(12.0) and view._iris_detail(30.0),
+          "S2: the iris detail LOD is wrong")
 
     # Nothing may be painted outside the eye itself (shadow off).
-    for label, surface in (("rest", resting), ("half", half)):
+    for label, surface in (("rest", resting), ("half", half), ("shut", closed),
+                           ("tiny", tiny)):
         data, stride = pixels(surface)
-        box = (360, 170, -1, -1)
-        for y in range(170):
-            for x in range(360):
+        limit_w, limit_h = surface.get_width(), surface.get_height()
+        box = (limit_w, limit_h, -1, -1)
+        for y in range(limit_h):
+            for x in range(limit_w):
                 if data[y * stride + 4 * x + 3] > 8:
                     box = (min(box[0], x), min(box[1], y),
                            max(box[2], x), max(box[3], y))
-        limit = (min(shape.bounds()[0] for shape in shapes) - 2.0,
-                 min(shape.bounds()[1] for shape in shapes) - 2.0,
-                 max(shape.bounds()[2] for shape in shapes) + 2.0,
-                 max(shape.bounds()[3] for shape in shapes) + 2.0)
+        if label == "tiny":
+            used = tiny_view.shapes()
+            pad = 2.0
+        else:
+            used = shapes
+            pad = 2.0
+        limit = (min(shape.bounds()[0] for shape in used) - pad,
+                 min(shape.bounds()[1] for shape in used) - pad,
+                 max(shape.bounds()[2] for shape in used) + pad,
+                 max(shape.bounds()[3] for shape in used) + pad)
         check(box[0] >= limit[0] and box[1] >= limit[1]
               and box[2] <= limit[2] and box[3] <= limit[3],
               f"S2: {label} paints outside the eyes: {box} vs {limit}")
