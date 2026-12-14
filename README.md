@@ -23,11 +23,16 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
 - **Alive**: blinks, snaps its gaze on big pointer jumps, squints when you
   click it, and dozes off with half-closed lids after `sleep_after` seconds of
   stillness (any movement wakes it within 200 ms)
+- **Not a cartoon**: the eyeball is shaded as a wet sphere, the emerald iris
+  has a bright inner ring, tapered fibres, a collarette and a limbal rim, and
+  the eyelids are folds of the eye's own material that follow its curvature —
+  a blink masks the eye instead of squashing it, so the iris stays round
 - **Change it while it runs**: edit the config (applied within a second) or
   talk to the running instance with `ctl`
-- **Lightweight**: cached eye sprites, a frame clock that only runs while
-  something moves, and a surface cut to the eyes themselves — measured 0.3 %
-  idle and 1.5 ms per frame while tracking ([numbers](docs/performance.md))
+- **Lightweight**: cached eye surfaces, a frame clock that only runs while
+  something moves, lids paced at 30 Hz, and a surface cut to the eyes
+  themselves — measured ~2 % of a core at rest and a few ms per frame while
+  tracking ([numbers](docs/performance.md))
 
 ## Requirements
 
@@ -130,13 +135,21 @@ python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
   over 250 ms (`reduced_motion` turns that off).
 - The pointer position is read from the Hyprland command socket. At rest the
   sampling rate drops to 10 Hz; a moving pointer is sampled at `fps`.
-- Blinks, squints and the doze transition reuse the cached eye under a
-  vertical squash and are paced at 24 Hz; only the gaze runs at `fps`. A
-  dozing eye does not blink at all, which is the idle floor.
-- The static part of each eye (shadow, sclera, outline, eyelid shade) is
-  rendered once into an offscreen surface, and the iris/pupil into a small
-  sprite. A normal frame is two blits instead of ~20 cairo operations, and
-  nothing is redrawn when the gaze has settled.
+- The eye is painted whole — sphere shading, sclera, iris — and then **cut
+  open by its own lids**: each margin is an arc of the eye's ellipse anchored
+  at the canthi, and the lid surface is a fold of the same material. A blink
+  is therefore a mask over a round iris, never a vertical squash.
+- Blink, doze and squint share one lid pose with different weights (a doze
+  drops mostly the upper lid, a squint narrows symmetrically). Lid frames run
+  at 30 Hz, each blink draws its own close/open durations, and a dozing eye
+  holds still — that is the idle floor.
+- The static shell of each eye is rendered once into an offscreen surface and
+  the iris/pupil into a small sprite. A resting frame is one blit, two iris
+  blits and two outlines instead of ~20 cairo operations, and nothing is
+  redrawn when the gaze has settled.
+- Iris texture (fibres, crypts, collarette) is dropped below a 16 px iris
+  radius, and the crease below an 18 px eye radius, so small eyes stay clean
+  instead of noisy.
 - `GSK_RENDERER=cairo` is selected by default because for a surface this small
   it is measurably cheaper than GL/Vulkan. Override it in the environment if
   you like.
@@ -144,16 +157,19 @@ python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 ## Roadmap
 
 The next release is specified in [docs/requirements.md](docs/requirements.md).
-In short, v0.2 makes the eyes *alive* and gives them a fullscreen mode, so a
-whole monitor can look like it has eyes.
+v0.2 made the eyes *alive* and gave them a fullscreen mode; v0.3 redoes the
+look so the eyes read as spheres behind real eyelids at every size.
 
 - [x] v0.1 — overlay eyes that follow the pointer, theme-aware, live config
-- [ ] v0.2 — scalable, expressive eyes and a `fullscreen` mode
+- [x] v0.2 — scalable, expressive eyes and a `fullscreen` mode
   ([details](docs/requirements.md#10-milestones))
   - [x] M1 — scalable shape, one expression path, `--selfcheck`
   - [x] M2 — fullscreen mode, click-through, fade, Escape / double click
   - [x] M3 — drowsy eyes, click squints, measured performance
-  - [ ] M4 — presets, autostart, docs
+- [ ] v0.3 — the look
+  - [x] M4 — spherical eyeball, emerald iris material, masked eyelids,
+        contact sheet, measured cost
+  - [ ] M5 — presets, autostart, docs, tag `v0.3.0`
 - [ ] follow the pointer across monitors and move between them
 - [ ] custom sclera/outline colours, not just the accent
 - [ ] a small settings panel

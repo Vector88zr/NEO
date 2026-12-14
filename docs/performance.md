@@ -1,8 +1,8 @@
-# Performance notes (v0.2, M3)
+# Performance notes (v0.3, M4)
 
-Measured on 2026-12-13, Hyprland on a single 1536×864 logical output (HDMI-A-1,
+Measured on 2026-12-14, Hyprland on a single 1536×864 logical output (HDMI-A-1,
 26 px bar), Python 3.13, GTK 4, `GSK_RENDERER=cairo`, 4-core CPU. "CPU" is the
-share of **one** core, read from `/proc/<pid>/stat` over a window of 10–40 s
+share of **one** core, read from `/proc/<pid>/stat` over a window of 15–30 s
 after a 2 s warm-up; "PSS" is the proportional set size, which is the number
 that matters for a GTK app because RSS counts shared libraries once per
 mapping.
@@ -14,47 +14,125 @@ python3 neo_eyes.py ctl status | grep frames
 # frames    49 (draw 0.05 ms, tick 0.31 ms)
 ```
 
-`draw` covers our cairo calls only; GTK's compositing happens outside it, so
-the honest per-frame cost is the CPU column divided by the frame count.
+`draw` covers our cairo calls only; GTK's rasterisation and commit happen
+outside it, so the honest per-frame cost is the CPU column divided by the
+frame count.
+
+All M4 numbers below were taken back to back with the same harness on the M3
+commit (`e001df6`), because the machine was busier than on 2026-12-13 (load
+average 0.4–0.9, Firefox and an editor running). Absolute figures are
+therefore higher than the M3 note recorded; **the M3 column is what M3 costs on
+this machine today**, and the ratio between the columns is the number that
+belongs to the redesign.
+
+## The floor: what a frame costs before we draw
+
+A minimal GTK 4 layer surface — transparent, one antialiased ellipse per
+frame, no gradients — costs **2.5 ms per paint at 360×170** and **3.0 ms at
+798×296** with the cairo renderer (4.2 ms with GL at the small size) on this
+machine. The application's own `draw` is 0.06–0.08 ms per frame while
+tracking. So CPU is almost entirely proportional to the number of
+composited frames, not to how much we put in them: a blink is ~7 frames at
+30 Hz, and at one blink every 4.5 s that alone is ~1 % of a core.
+
+This is the reason for the shape of the numbers below, and the reason 0.5 %
+idle with blinking is out of reach: it would need a frame to cost under 1 ms,
+which no GTK window on this host does.
 
 ## Results
 
-| Case | Surface | CPU | Frames | Per frame | PSS |
-|------|---------|-----|--------|-----------|-----|
-| idle, `blink = true` | 360×170 overlay | 0.3–0.5 % | 1.6 /s | 2.9–3.7 ms | 83–85 MiB |
-| idle, `blink = false` | 360×170 overlay | 0.13 % | 0 | — | 73 MiB |
-| idle, `fullscreen` | 798×296 | 1.25 % | 2.6 /s | 4.7 ms | 91 MiB |
-| tracking, overlay (worst case) | 360×170 | 6.5–6.9 % | 45 /s | 1.5 ms | 90 MiB |
-| tracking, fullscreen (worst case) | 798×296 | 12.8 % | 49 /s | 2.6 ms | 94 MiB |
-| start to first mapped frame | — | — | — | 0.50–0.63 s | — |
+| Case | Surface | CPU (M4) | CPU (M3, same day) | Frames | PSS |
+|------|---------|----------|--------------------|--------|-----|
+| idle, blinks + drift | 360×170 overlay | 2.2–2.5 % | 1.5–1.7 % | 4.8–5.2 /s | 84.5–86.5 MiB |
+| idle, blinks only (`--no-wander`) | 360×170 overlay | 1.25 % | 0.83 % | 1.7 /s | 85 MiB |
+| idle, `blink = false` | 360×170 overlay | 0.14 % | — | 0 | 75 MiB |
+| idle, `fullscreen` | 798×296 | 4.1–4.6 % | 3.1–3.2 % | 4.7–6.1 /s | 87–89 MiB |
+| dozing after `sleep_after` | 360×170 overlay | 0.33 % | — | 0 | 85 MiB |
+| tracking, overlay | 360×170 | 15.6–15.8 % | 12.7–12.8 % | 49 /s | 89 MiB |
+| tracking, fullscreen | 798×296 | 26.3–26.9 % | 21.6 % | 49 /s | 93 MiB |
+| start to first mapped frame | — | — | — | 0.48–0.67 s | — |
 
-"Tracking" uses `--demo`, which moves the gaze on **every** frame; a real
-pointer produces bursts followed by a settle, where the eyes fall back to the
-idle numbers within ~200 ms.
+Per frame while tracking — the case where nearly all CPU is frame work:
+
+| Mode | M4 | M3 | Ratio | GTK floor |
+|------|----|----|-------|-----------|
+| overlay 360×170 | 3.1–3.2 ms | 2.6 ms | 1.21–1.23× | 2.5 ms |
+| fullscreen 798×296 | 5.3–5.4 ms | 4.4 ms | 1.20–1.23× | 3.0 ms |
+
+The redesign therefore costs ~1.2× the M3 frame in both modes, and the eyes'
+share of a frame is 0.6 ms at overlay size and 2.3 ms at fullscreen size. Two
+rounds of interleaved M3/M4 runs were used; the machine drifted under load
+between rounds, so only the interleaved pairs are compared.
+
+Offscreen render cost of one frame (no GTK, no commit), for reference:
+
+| Surface | Eyes open | Half blink | Shut |
+|---------|-----------|------------|------|
+| 360×170 | 0.30 ms | 2.2 ms | 1.0 ms |
+| 798×296 | 0.64 ms | 4.7 ms | 2.2 ms |
+
+"Tracking" uses the real pointer, dragged in a circle at ~60 Hz, so the gaze
+moves on **every** frame; a real pointer produces bursts followed by a settle,
+where the eyes fall back to the idle numbers within ~200 ms. "Drift" is the
+`wander` behaviour: when the pointer has been still the eyes look around on
+their own, which is the only reason idle draws more than ~2 frames/s.
 
 ## What the numbers cost, and what was changed for them
 
-- **Idle.** Frames come only from blinks. A blink used to repaint both eyes
-  with gradients and clips at 60 Hz; it now reuses the cached eye under a
-  vertical squash, and eyelid animation is paced at 24 Hz. Together with a
-  dozing eye that no longer blinks, idle dropped from 0.73 % to 0.3–0.5 % with
-  `blink = true`, and to 0.13 % with it off.
-- **Surface area.** GTK composites the whole window, not just the changed
-  pixels, so the cost is proportional to the surface, not to the eyes. A
-  fullscreen surface used to be the entire 1536×838 work area: 13 ms per frame
-  and 59 % CPU while tracking. The fullscreen surface is now cut to the eye
-  pair (`fit_to_area`), 798×296, and the compositor centres it: 2.6 ms per
-  frame and 12.8 %. This also made the cached backdrop smaller (0.7 MiB
-  instead of 5.1 MiB).
-- **Dozing** after `sleep_after` seconds of stillness removes blinking
-  altogether, so a desktop left alone settles at the 0.1 % floor.
+- **Idle frames come from aliveness, not from drawing.** Blinks run at 30 Hz
+  for ~0.2 s, and the idle drift runs at 30 Hz while the gaze is moving.
+  `wander = false` roughly halves idle CPU; dozing after `sleep_after` seconds
+  of stillness removes both and lands on the 0.33 % floor, so a desktop that
+  nobody is touching settles there.
+- **Surface area.** GTK composites the whole window every frame, not just the
+  changed pixels, so cost is proportional to the surface. A fullscreen surface
+  used to be the entire 1536×838 work area: 13 ms per frame and 59 % CPU while
+  tracking. The `fullscreen` surface is cut to the eye pair (`fit_to_area`),
+  798×296, and the compositor centres it: 4.9 ms per frame and 24 %.
+- **One clip, not two.** The resting frame is now a single unclipped blit of
+  the cached shell plus the iris sprites; the anti-aliased ellipse clip it
+  used to carry made every fill about ten times dearer for no visible gain,
+  because the cached surface already has the eye's own alpha.
+- **Lid fills are bounded by the eye's arcs** instead of being clipped by the
+  eye path, and the cast shadows fill the aperture path directly. The crease
+  stroke is the only part that still needs a clip, so a blink frame is ~2.2 ms
+  of cairo at overlay size instead of ~4 ms.
+- **The lid pass is the redesign's cost.** A tracking frame carries no lids, so
+  it only pays for the larger cached sphere and the fatter iris sprite, hence
+  ~1.2× in both modes (V9 allows 1.3×). Blink frames are the expensive ones —
+  a half blink renders 2.2 ms of cairo at overlay size — which is why the idle
+  ratio is higher than the tracking ratio.
 
 ## Limits
 
-- The client is area-bound: roughly 11 µs per 1000 px per frame. On a 4K
-  output the fullscreen pair is ~1.1 MP, so 60 Hz tracking would need ~70 % of
-  a core. Set `fps = 30` there if that matters; the eyes still look smooth.
+- The client is area-bound: ~11 µs per 1000 px per frame, on top of GTK's
+  ~2.5 ms per frame floor. On a 4K output the fullscreen pair is ~1.1 MP, so
+  60 Hz tracking would need most of a core. Set `fps = 30` there if that
+  matters; the eyes still look smooth.
 - Startup is dominated by `python3` plus `import gi` and GTK initialisation
   (~0.5 s); the application's own work before the first frame is under 60 ms.
 - No 4K panel was available, so the 4K figures above are projections from the
   measured area scaling, not measurements.
+- Idle CPU varies by a factor of two between runs because the drift duty cycle
+  is random (1.2–3.5 s per glance). Judge `wander = false` or the dozing floor
+  when comparing machines.
+
+## How to reproduce
+
+```sh
+# 30 s of idle overlay, pointer left alone, blinks and drift on
+python3 tools/perf.py "overlay" 30 -- --mode overlay --no-shadow
+# same, no drift; then the dozing floor
+python3 tools/perf.py "blinks" 30 -- --mode overlay --no-shadow --no-wander
+python3 tools/perf.py "dozing" 10 -- --mode overlay --no-shadow --sleep-after 2
+# pointer dragged in a circle (needs HYPRLAND_INSTANCE_SIGNATURE)
+PERF_TRACK=1 SETTLE=2 python3 tools/perf.py "track" 15 -- --mode fullscreen --no-shadow
+```
+
+`tools/perf.py` reports CPU, frames/s, PSS, startup time and the app's own `draw`
+and `tick` timers; it unsets the Hyprland signature unless `PERF_TRACK=1`, so
+idle runs really are idle.
+
+`tools/frame_floor.py` is the floor probe: a 360×170 transparent layer
+surface that paints one ellipse per frame at 30 Hz and prints its own
+CPU-per-paint, so the GTK cost can be measured apart from the eyes.
