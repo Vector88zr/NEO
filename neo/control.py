@@ -24,12 +24,12 @@ HELP = """commands:
   fullscreen | overlay | window  shortcuts for mode
   backdrop <glow|black>   window mode stage (iris-derived glow, or black)
   interactive <on|off>    in fullscreen, accept clicks on the eyes
-  reduced_motion <on|off> no fade when the mode changes
+  reduced_motion <on|off> no fade, no breath, no bloom
   margin <px>             distance from the top/bottom edge
   fps <hz>                pointer sampling rate (10-240)
   opacity <0..1>
   blink <on|off>
-  wander <on|off>
+  wander <on|off>         look around while the pointer is still
   shadow <on|off>
   sleep_after <seconds|0>  fall drowsy after this much stillness (0 = never)
   reactive <on|off>       squint when the eyes are clicked

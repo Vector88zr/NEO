@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import sys
+import time
 
 import cairo
 
@@ -210,6 +212,18 @@ def selfcheck(stream=sys.stdout) -> int:
         data = bytes(surface.get_data())
         return data, surface.get_stride()
 
+    def alpha_box(surface) -> tuple[int, int, int, int]:
+        """The bounding box of everything a surface actually painted."""
+        data, stride = pixels(surface)
+        width, height = surface.get_width(), surface.get_height()
+        box = (width, height, -1, -1)
+        for y in range(height):
+            for x in range(width):
+                if data[y * stride + 4 * x + 3] > 8:
+                    box = (min(box[0], x), min(box[1], y),
+                           max(box[2], x), max(box[3], y))
+        return box
+
     def pupil_run(surface, cx: float, cy: float) -> int:
         data, stride = pixels(surface)
         row = data[int(cy) * stride:(int(cy) + 1) * stride]
@@ -302,14 +316,7 @@ def selfcheck(stream=sys.stdout) -> int:
     # Nothing may be painted outside the eye itself (shadow off).
     for label, surface in (("rest", resting), ("half", half), ("shut", closed),
                            ("tiny", tiny)):
-        data, stride = pixels(surface)
-        limit_w, limit_h = surface.get_width(), surface.get_height()
-        box = (limit_w, limit_h, -1, -1)
-        for y in range(limit_h):
-            for x in range(limit_w):
-                if data[y * stride + 4 * x + 3] > 8:
-                    box = (min(box[0], x), min(box[1], y),
-                           max(box[2], x), max(box[3], y))
+        box = alpha_box(surface)
         if label == "tiny":
             used = tiny_view.shapes()
             pad = 2.0
@@ -465,6 +472,98 @@ def selfcheck(stream=sys.stdout) -> int:
     check(abs(squint_left.tilt + squint_right.tilt) < 1e-6
           and squint_left.tilt * squint_right.tilt < 0.0,
           "R4: the squint tilt is not mirrored")
+
+    # R5: life. A breath swells the pupil and settles back exactly, inside
+    # the creature's proportions.
+    view = rest_view()
+    base_pupil = view.expression().pupil
+    view.breath = 1.0
+    peak_pupil = view.expression().pupil
+    view.breath = 0.0
+    check(0.54 <= base_pupil <= 0.68 and base_pupil < peak_pupil <= 0.68,
+          f"R5: a breath left the creature range "
+          f"({base_pupil:.3f} -> {peak_pupil:.3f})")
+
+    # The breath is paced: nothing, then one slow swell, then stillness.
+    view = rest_view()
+    view._breath_start = -1.0
+    view._next_breath = 100.0
+    view._update_breath(99.0)
+    check(view.breath == 0.0 and view._breath_start < 0.0,
+          "R5: a breath began before it was due")
+    view._update_breath(100.0)
+    check(view._breath_start == 100.0 and view.breath == 0.0,
+          "R5: the breath did not start at phase zero")
+    view._update_breath(100.0 + view.BREATH_TIME * 0.5)
+    check(0.98 < view.breath <= 1.0,
+          f"R5: the breath does not peak ({view.breath:.2f})")
+    done = 100.0 + view.BREATH_TIME + 0.01
+    view._update_breath(done)
+    check(view.breath == 0.0 and 8.0 <= view._next_breath - done <= 15.01,
+          "R5: the breath did not settle, or did not pace the next one")
+
+    # The bloom: rises quickly, holds briefly, settles to exactly zero.
+    view = rest_view()
+    view._glow_hold_until = 10.0
+    for _ in range(40):
+        view._update_glow(0.0, 1.0 / 60.0)
+    check(0.95 < view.glow <= 1.0,
+          f"R5: the bloom does not rise cleanly ({view.glow:.2f})")
+    for _ in range(360):
+        view._update_glow(20.0, 1.0 / 60.0)
+    check(view.glow == 0.0, f"R5: the bloom never settled ({view.glow:.3f})")
+    view.spark()
+    check(view._glow_hold_until > time.monotonic(),
+          "R5: sparking did not hold the bloom")
+
+    # A glance looks somewhere within reach, then settles back to centre.
+    view = rest_view()
+    shapes = view.shapes()
+    view._wander_until = 0.0
+    view._glancing = False
+    view._glance(shapes, 0.0)
+    targets = view._glance(shapes, 0.0)
+    limit = gaze_reach(shapes[0].ry)
+    reach = math.hypot(*targets[0])
+    check(view._glancing and 0.0 < reach <= limit * 1.0001,
+          f"R5: a glance reached {reach:.2f} px of {limit:.2f} allowed")
+    targets = view._glance(shapes, view._wander_until + 0.01)
+    check(not view._glancing and targets == [(0.0, 0.0), (0.0, 0.0)],
+          "R5: the gaze did not settle after a glance")
+    check(Config().wander, "R5: glances are off by default")
+
+    # Life is still inside the eye: a breath and a full bloom paint no
+    # pixels of their own outside the silhouette.
+    view = rest_view()
+    view.breath = 1.0
+    breathing = render(view)
+    view.breath = 0.0
+    view.glow = 1.0
+    blooming = render(view)
+    view.glow = 0.0
+    limit = (min(shape.bounds()[0] for shape in view.shapes()) - 2.0,
+             min(shape.bounds()[1] for shape in view.shapes()) - 2.0,
+             max(shape.bounds()[2] for shape in view.shapes()) + 2.0,
+             max(shape.bounds()[3] for shape in view.shapes()) + 2.0)
+    for label, surface in (("breath", breathing), ("bloom", blooming)):
+        box = alpha_box(surface)
+        check(box[0] >= limit[0] and box[1] >= limit[1]
+              and box[2] <= limit[2] and box[3] <= limit[3],
+              f"R5: the {label} paints outside the eyes: {box} vs {limit}")
+
+    # reduced_motion keeps the creature still.
+    calm = Config(reduced_motion=True)
+    calm_view = EyesView(calm, build_palette(calm), HyprCursor(),
+                         WindowTracker("neo-eyes"))
+    calm_view.width, calm_view.height = 360.0, 170.0
+    calm_view._next_breath = 0.0
+    calm_view._update_breath(time.monotonic())
+    calm_view.spark()
+    calm_view._update_glow(time.monotonic(), 0.016)
+    check(calm_view.breath == 0.0 and calm_view.glow == 0.0
+          and calm_view._glow_value == 0.0
+          and calm_view._glow_hold_until == 0.0,
+          "R5: reduced_motion still breathes or blooms")
 
     # The new keys bound their inputs.
     check(_coerce("sleep_after", "-5") == 0

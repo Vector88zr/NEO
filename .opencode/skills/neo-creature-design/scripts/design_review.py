@@ -3,10 +3,11 @@
     python3 .opencode/skills/neo-creature-design/scripts/design_review.py \
         --out /tmp/opencode/design-review
 
-Writes three 1:1/2x sheets:
+Writes four 1:1/2x sheets:
   eyes-zoom.png    the left eye in all five states, 2x nearest-neighbour
   states-360.png   the pair at overlay size, all five states
   scene-grid.png   window mode, glow/black, five states
+  life-grid.png    window mode, a breath and the wake bloom at four strengths
 
 Everything imports the package from the repository root, so it always renders
 the current checkout.
@@ -46,6 +47,8 @@ def make(size, theme="midnight", mode="overlay", backdrop="glow", **state):
     view.lid = state.get("lid", 0.0)
     view.squint_level = state.get("squint", 0.0)
     view.pupil_scale = state.get("scale", 1.0)
+    view.breath = state.get("breath", 0.0)
+    view.glow = state.get("glow", 0.0)
     view.look = [(0.0, 0.0), (0.0, 0.0)]
     surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size[0], size[1])
     cr = cairo.Context(surface)
@@ -166,6 +169,40 @@ def sheet_scene(path, theme, cols=2):
     return path
 
 
+def sheet_life(path, theme):
+    """Window mode: a breath and the bloom, so life can be judged at 1:1."""
+    size = (420, 260)
+    pad, head = 14, 30
+    tiles = [
+        ("rest", "glow", dict()),
+        ("breath · half", "glow", dict(breath=0.5)),
+        ("breath · peak", "glow", dict(breath=1.0)),
+        ("bloom · 0.45", "glow", dict(glow=0.45)),
+        ("bloom · 1.0", "glow", dict(glow=1.0)),
+        ("black · bloom 1.0", "black", dict(glow=1.0)),
+    ]
+    cols = 2
+    rows = (len(tiles) + cols - 1) // cols
+    width = cols * size[0] + (cols + 1) * pad
+    height = head + rows * (size[1] + 24) + pad
+    sheet = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+    cr = cairo.Context(sheet)
+    cr.set_source_rgb(*BG)
+    cr.paint()
+    text(cr, pad, 20, f"neo-eyes · life · {theme}", 14)
+    for index, (name, backdrop, state) in enumerate(tiles):
+        col, row = index % cols, index // cols
+        x = pad + col * (size[0] + pad)
+        y = head + row * (size[1] + 24)
+        _view, surface = make(size, theme, mode="window",
+                              backdrop=backdrop, **state)
+        cr.set_source_surface(surface, x, y)
+        cr.paint()
+        text(cr, x, y + size[1] + 16, name, 11)
+    sheet.write_to_png(str(path))
+    return path
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default="/tmp/opencode/design-review")
@@ -175,7 +212,8 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     for path in (sheet_eyes_zoom(out / "eyes-zoom.png", args.theme),
                  sheet_states(out / "states-360.png", args.theme),
-                 sheet_scene(out / "scene-grid.png", args.theme)):
+                 sheet_scene(out / "scene-grid.png", args.theme),
+                 sheet_life(out / "life-grid.png", args.theme)):
         print(path)
     return 0
 

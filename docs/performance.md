@@ -1,4 +1,4 @@
-# Performance notes (v0.3, M4; R1–R2 note)
+# Performance notes (v0.3, M4; R1–R5 notes)
 
 Measured on 2026-12-14, Hyprland on a single 1536×864 logical output (HDMI-A-1,
 26 px bar), Python 3.13, GTK 4, `GSK_RENDERER=cairo`, 4-core CPU. "CPU" is the
@@ -75,7 +75,9 @@ Offscreen render cost of one frame (no GTK, no commit), for reference:
 moves on **every** frame; a real pointer produces bursts followed by a settle,
 where the eyes fall back to the idle numbers within ~200 ms. "Drift" is the
 `wander` behaviour: when the pointer has been still the eyes look around on
-their own, which is the only reason idle draws more than ~2 frames/s.
+their own, which is the only reason idle draws more than ~2 frames/s. (Since
+R5 a glance is a couple of saccade frames rather than a 30 Hz drift; see the
+R5 note at the end.)
 
 ## What the numbers cost, and what was changed for them
 
@@ -83,7 +85,9 @@ their own, which is the only reason idle draws more than ~2 frames/s.
   for ~0.2 s, and the idle drift runs at 30 Hz while the gaze is moving.
   `wander = false` roughly halves idle CPU; dozing after `sleep_after` seconds
   of stillness removes both and lands on the 0.33 % floor, so a desktop that
-  nobody is touching settles there.
+  nobody is touching settles there. (R5 replaced the drift with quantised
+  breaths and glances, which brought the default idle back under this 0.33 %
+  floor's frame count: see the R5 note.)
 - **Surface area.** GTK composites the whole window every frame, not just the
   changed pixels, so cost is proportional to the surface. A fullscreen surface
   used to be the entire 1536×838 work area: 13 ms per frame and 59 % CPU while
@@ -213,3 +217,51 @@ timing), so it is really another blink measurement. A true tracking frame is
 the resting frame with the two iris blits moved, and it costs the same as
 rest — 0.44 ms at 360×170, 0.84 ms at 798×296 — which is what the R4 table
 above now reports.
+
+## R5 note (2026-12-16): life
+
+R5 adds a breath, occasional glances and a wake/click bloom, and none of them
+adds cairo work worth measuring: a breath swaps in one of nine cached iris
+sprites, and the bloom is a cached surface painted at an alpha. Offscreen
+cairo (`EyesView.draw`, 300 frames, midnight, no GTK):
+
+| Surface | Rest | Breath | Bloom | Blink | Doze |
+|---------|------|--------|-------|-------|------|
+| 360×170 | 0.43 ms | 0.43 ms | 0.56 ms | 3.69 ms | 4.41 ms |
+| 798×296 | 0.81 ms | 0.81 ms | 1.15 ms | 7.05 ms | 8.26 ms |
+| 720×340 window | 0.26 ms | 0.25 ms | 0.41 ms | 4.22 ms | 4.88 ms |
+
+A breath is quantised into twelve drawn steps and the bloom into twenty-four,
+and only a step asks for a frame. A whole breath therefore draws a few dozen
+frames instead of the ~130 a smooth 30 Hz swell would need, and the bloom
+costs about forty. Glances are saccades: a move settles in a handful of
+frames instead of easing for a third of a second.
+
+Measured on the running app (same M4 machine as the R4 note, 20–30 s runs):
+
+| Case | Surface | CPU | Frames | PSS |
+|-------|---------|-----|--------|-----|
+| idle, default (blinks + glances + breath) | 360×170 overlay | 2.2–2.4 % | 3.0–3.6 /s | 78.3–80 MiB |
+| idle, `--no-wander` (blinks + breath) | 360×170 overlay | 1.9–2.6 % | 2.7–3.2 /s | 78.4 MiB |
+| dozing after `sleep_after` | 360×170 overlay | 0.2–0.3 % | 0 | 78.0 MiB |
+| idle, window mode (tiled 749×814) | 749×814 | 2.6–3.4 % | 2.9–3.1 /s | 98 MiB |
+
+The default idle drew *fewer* frames than the pre-R5 drift (3.0–3.6 /s
+against 4.8–5.2 /s) and its CPU stayed inside the old 2.2–2.5 % band: a
+glance is now two quick saccades with a long rest between them, while the old
+drift kept easing towards a new target every couple of seconds. Breathing
+adds roughly 1.5 frames/s, which is why `--no-wander` now sits near 2 % rather
+than the pre-R5 1.25 % for blinks alone. The dozing floor is unchanged at
+zero frames.
+
+Window mode costs more per frame, and that is area, not life: every frame
+composites the whole stage — 610 kpx when Hyprland tiles the window to
+749×814, so the same three frames a second land at 2.6–3.4 % of a core, and
+a fullscreen window at 1536×864 (1.3 MP) lands near 8 % for the same frame
+count. That is the same ~14–15 µs per 1000 px per frame as before; a smaller
+window, or a doze, brings it straight back down. `backdrop = "black"`
+measures the same, because the cost is the blit, not the gradients.
+
+The 78–80 MiB figure is lower than the 85–93 MiB recorded in the M4 table
+above; that earlier number included a GTK/PSS state this run did not, and the
+eye caches themselves grew by well under 2 MiB for the breath sprites.

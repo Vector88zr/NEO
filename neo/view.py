@@ -29,6 +29,14 @@ class EyesView(RenderMixin):
     DOZE_RATE = 1.2       # 1/s, falling asleep is slow
     SACCADE_TIME = 0.12   # s, a big target jump snaps instead of sweeping (B4)
     SCENE_EYE = 0.48      # window mode: eye height as a fraction of the window
+    BREATH_DEPTH = 0.05   # pupil swell at the top of a breath, of its radius
+    BREATH_TIME = 2.2     # s, one slow in-and-out breath
+    BREATH_LEVELS = 12    # drawn steps across a breath: frames only on change
+    GLOW_LEVELS = 24      # drawn steps across the bloom, for the same reason
+    GLOW_RISE = 9.0       # 1/s, the bloom comes up quickly
+    GLOW_FALL = 1.7       # 1/s, and leaves slowly, like an afterimage
+    GLOW_HOLD = 0.22      # s the bloom stays at full before it decays
+    BREATH_BLOOM = 0.18   # how much of the bloom a breath carries
 
     def __init__(self, config: Config, palette: Palette, cursor: HyprCursor,
                  tracker: WindowTracker, demo: bool = False) -> None:
@@ -52,6 +60,11 @@ class EyesView(RenderMixin):
         self.tilt = 0.0
         self.pupil_scale = 1.0
         self.squint_level = 0.0
+        # Life: a slow breath now and then, and a short bloom when it wakes or
+        # is clicked. Both rest at zero, so a still creature costs no frames.
+        self.breath = 0.0
+        self.glow = 0.0
+        self._glow_value = 0.0
         self.sleeping = False
         self._saccade_until = 0.0
         self._last_targets: list[tuple[float, float]] = []
@@ -78,8 +91,12 @@ class EyesView(RenderMixin):
         self._blink_close = self.BLINK_CLOSE
         self._blink_open = self.BLINK_OPEN
         self._next_blink = now + random.uniform(2.0, 5.0)
+        self._next_breath = now + random.uniform(3.0, 7.0)
+        self._breath_start = -1.0
+        self._glow_hold_until = 0.0
         self._wander_until = 0.0
         self._wander_dir = (0.0, 0.0)
+        self._glancing = False
 
     # -- geometry ---------------------------------------------------------- #
 
@@ -132,7 +149,8 @@ class EyesView(RenderMixin):
 
     def expression(self) -> Expression:
         return Expression(
-            pupil=self.config.pupil * self.pupil_scale,
+            pupil=self.config.pupil * self.pupil_scale
+            * (1.0 + self.BREATH_DEPTH * self.breath),
             tilt=self.tilt,
         )
 
@@ -162,6 +180,15 @@ class EyesView(RenderMixin):
         """C4: a short squint; only when interactive clicks can reach us."""
         if self.config.reactive and not self.config.reduced_motion:
             self.squint_level = 1.0
+            self.spark()
+
+    def spark(self, now: float | None = None) -> None:
+        """Light up for a moment: waking, or being clicked (R5)."""
+        if self.config.reduced_motion:
+            return
+        moment = time.monotonic() if now is None else now
+        self._glow_hold_until = max(self._glow_hold_until,
+                                    moment + self.GLOW_HOLD)
 
     # -- state ------------------------------------------------------------- #
 
@@ -181,6 +208,9 @@ class EyesView(RenderMixin):
     @property
     def slow_pose(self) -> bool:
         """True while only eyelids move. Such frames need far fewer of them."""
+        # A breath is deliberately not a slow pose: while the pointer moves
+        # the gaze must keep its full rate, and a breath is already drawn in
+        # a handful of steps, so it needs no throttle of its own (R5).
         return (self._blink_start >= 0.0 or self.openness < 0.995
                 or self.lid > 0.01 or self.squint_level > 0.01
                 or self.pupil_scale < 0.99)
@@ -191,9 +221,9 @@ class EyesView(RenderMixin):
 
     @property
     def drifting(self) -> bool:
-        """True when the eyes wander on their own, with no pointer to follow.
+        """True while the eyes look around on their own, no pointer to follow.
 
-        A drift is slow, so 30 Hz is indistinguishable from 60 Hz here and
+        A glance is slow, so 30 Hz is indistinguishable from 60 Hz here and
         costs half: this keeps an idle overlay near the N1 budget.
         """
         return (self.config.wander and not self.sleeping
@@ -287,28 +317,28 @@ class EyesView(RenderMixin):
         """Advance the animation. Returns True when a redraw is needed."""
         self._poll_pointer(now)
         before = (self.openness, self.look[0], self.look[1],
-                  self.lid, self.pupil_scale, self.squint_level)
+                  self.lid, self.pupil_scale, self.squint_level,
+                  self.breath, self.glow)
         self._update_blink(now)
         self._update_mood(now, dt)
+        self._update_breath(now)
+        self._update_glow(now, dt)
         self.squint_level *= math.exp(-dt * 9.0)
         if self.squint_level < 0.01:
             self.squint_level = 0.0
 
         eyes = self.shapes()
         idle = now - self._last_move > self.IDLE_AFTER
-        targets = []
         if self.config.wander and idle and not self.sleeping:
-            if now >= self._wander_until:
-                angle = random.uniform(0.0, math.tau)
-                reach = random.uniform(0.35, 0.95)
-                self._wander_dir = (math.cos(angle) * reach, math.sin(angle) * reach)
-                self._wander_until = now + random.uniform(1.2, 3.5)
-            for shape in eyes:
-                limit = gaze_reach(shape.ry)
-                targets.append((self._wander_dir[0] * limit,
-                                self._wander_dir[1] * limit))
+            targets = self._glance(eyes, now)
         else:
-            targets = [self._gaze(shape.cx, shape.cy, shape.ry) for shape in eyes]
+            # The pointer owns the gaze: drop any glance and start a fresh
+            # one as soon as it falls still again.
+            self._wander_until = 0.0
+            self._wander_dir = (0.0, 0.0)
+            self._glancing = False
+            targets = [self._gaze(shape.cx, shape.cy, shape.ry)
+                       for shape in eyes]
 
         # A jump bigger than a quarter of the surface is a saccade (B4).
         if len(self._last_targets) == len(targets):
@@ -330,8 +360,9 @@ class EyesView(RenderMixin):
             self.look[index] = (new_x, new_y)
 
         for current, previous in zip(
-            (self.openness, self.lid, self.pupil_scale, self.squint_level),
-            (before[0], before[3], before[4], before[5]),
+            (self.openness, self.lid, self.pupil_scale, self.squint_level,
+             self.breath, self.glow),
+            (before[0], before[3], before[4], before[5], before[6], before[7]),
         ):
             if abs(current - previous) > 0.002:
                 moved = True
@@ -339,10 +370,13 @@ class EyesView(RenderMixin):
 
     def _update_mood(self, now: float, dt: float) -> None:
         """Doze off after sleep_after seconds of stillness, wake up quickly."""
+        was_sleeping = self.sleeping
         self.sleeping = (
             self.config.sleep_after > 0
             and now - self._last_move > self.config.sleep_after
         )
+        if was_sleeping and not self.sleeping:
+            self.spark(now)
         target_lid = self.SLEEP_LID if self.sleeping else 0.0
         target_pupil = self.SLEEP_PUPIL if self.sleeping else 1.0
         waking = target_lid < self.lid or target_pupil > self.pupil_scale
@@ -353,3 +387,84 @@ class EyesView(RenderMixin):
             self.lid = 0.0
         if abs(self.pupil_scale - 1.0) < 0.002:
             self.pupil_scale = 1.0
+
+    # -- life -------------------------------------------------------------- #
+
+    def _glance(self, eyes, now: float) -> list[tuple[float, float]]:
+        """Look around on its own: a glance, then the gaze settles.
+
+        One glance is a quick look at some point held for a moment; between
+        glances the eyes rest at centre, so the creature reads as curious
+        rather than restless. Every revisit is a small random draw, which is
+        what keeps the rhythm from looking mechanical.
+        """
+        if now >= self._wander_until:
+            if self._glancing:
+                # The look ends: settle back to centre and rest for a while.
+                self._wander_dir = (0.0, 0.0)
+                self._wander_until = now + random.uniform(2.5, 4.5)
+                self._glancing = False
+            else:
+                angle = random.uniform(0.0, math.tau)
+                reach = random.uniform(0.45, 1.0)
+                self._wander_dir = (math.cos(angle) * reach,
+                                    math.sin(angle) * reach)
+                self._wander_until = now + random.uniform(0.6, 1.3)
+                self._glancing = True
+            # A glance is a saccade, not a sweep: it snaps over a few frames,
+            # which is both what an eye does and what keeps the idle cheap.
+            self._saccade_until = now + self.SACCADE_TIME
+        targets = []
+        for shape in eyes:
+            limit = gaze_reach(shape.ry)
+            targets.append((self._wander_dir[0] * limit,
+                            self._wander_dir[1] * limit))
+        return targets
+
+    def _update_breath(self, now: float) -> None:
+        """One slow breath every 8-15 s: the pupil swells, then relaxes.
+
+        A breath is what makes a still creature look alive, so it is paced: a
+        couple of slow seconds, then the eye is still again and draws nothing.
+        A dozing creature holds its breath pose flat instead, which is what
+        keeps the dozing floor at zero frames.
+        """
+        if self.config.reduced_motion or self.sleeping:
+            self.breath = 0.0
+            self._breath_start = -1.0
+            return
+        if self._breath_start < 0.0:
+            if now < self._next_breath:
+                return
+            self._breath_start = now
+        phase = (now - self._breath_start) / self.BREATH_TIME
+        if phase >= 1.0:
+            self.breath = 0.0
+            self._breath_start = -1.0
+            self._next_breath = now + random.uniform(8.0, 15.0)
+            return
+        # The pupil sprite and the bloom are cached in a few steps, so the
+        # breath is drawn in a few steps too: nothing is repainted between
+        # them, which is what lets a breath cost a handful of frames.
+        level = math.sin(math.pi * phase)
+        self.breath = round(level * self.BREATH_LEVELS) / self.BREATH_LEVELS
+
+    def _update_glow(self, now: float, dt: float) -> None:
+        """The bloom around the eye: up quickly, a short hold, then a settle."""
+        if self.config.reduced_motion:
+            self.glow = 0.0
+            self._glow_value = 0.0
+            return
+        target = 1.0 if now < self._glow_hold_until else 0.0
+        # The bloom eases on its own continuous value; ``glow`` is only the
+        # visible, stepped part of it. Quantising the eased value itself
+        # would stall the decay on a rounding fixed point (R5).
+        rate = self.GLOW_RISE if target > self._glow_value else self.GLOW_FALL
+        self._glow_value += ((target - self._glow_value)
+                             * (1.0 - math.exp(-dt * rate)))
+        if target == 0.0 and self._glow_value < 1.0 / self.GLOW_LEVELS:
+            self._glow_value = 0.0
+        # Only a step in the bloom needs a frame; a smooth decay would draw
+        # sixty frames for a change nobody can see.
+        self.glow = (round(self._glow_value * self.GLOW_LEVELS)
+                     / self.GLOW_LEVELS)

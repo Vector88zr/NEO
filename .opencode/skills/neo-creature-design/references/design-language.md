@@ -63,13 +63,23 @@ not a medical eyeball.
 - Anything added to the stage (foliage silhouettes, fireflies, glow pulse)
   stays quiet, low-contrast and behind the creature; no panels or UI.
 
-## Motion (R5 and later)
+## Motion (R5, as landed)
 
-- Breathing: a slow pupil scale pulse (~±2–3 %) driven by the existing ticks.
-- Glances: occasional short saccades to the side when idle, returning to the
-  pointer smoothly.
-- Glow/dust: a slow twinkle or drift in the stage that stops when the eyes are
-  at rest so the idle CPU floor stays at zero frames.
+- Breathing: one slow breath every 8–15 s — the pupil swells by 5 % of its
+  radius over 2.2 s. It is drawn in 12 steps and served from ~9 cached iris
+  sprites, so a breath is a handful of blits, not a second of 30 Hz frames.
+- Glances: when the pointer is still, a saccade to a random point within
+  `gaze_reach`, a hold of 0.6–1.3 s, then back to centre; a look about every
+  four seconds, with the gaze resting at centre in between.
+- Bloom: waking from a doze or being clicked lights the iris (body lifted
+  toward its own bright emerald, limbus still dark) and a soft mint ring
+  inside the rim; it holds a fifth of a second and settles over ~1.5 s. It is
+  one cached surface, so a glowing frame is one extra paint.
+- Frame economy: the breath and the bloom are quantised, and a frame is only
+  requested when a step changes. Dozing and a settled gaze draw no frames;
+  `reduced_motion` holds the breath and the bloom entirely.
+- Glow/dust: the stage's dust and pool are baked; nothing in the stage
+  animates on its own yet, so the idle floor stays at zero frames.
 
 ## Do not
 

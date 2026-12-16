@@ -27,7 +27,9 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
 - **Built-in palettes**: `default`, `matrix`, `midnight`, `mono`, `amber`, `rose`
 - **Alive**: blinks, snaps its gaze on big pointer jumps, squints when you
   click it, and dozes off with half-closed lids after `sleep_after` seconds of
-  stillness (any movement wakes it within 200 ms)
+  stillness (any movement wakes it within 200 ms). While it is still it keeps
+  breathing — a slow pupil swell every 8–15 seconds — glances around and then
+  comes back to you, and wakes with a soft bloom of light
 - **A small creature, not a cartoon**: near-circular eyes with a mint-cream
   sclera, an emerald iris that fills most of the opening, a huge near-black
   pupil, a deep forest-teal edge and soft emerald lids of the eye's own
@@ -80,7 +82,7 @@ margin = 72
 fps = 60
 opacity = 1.0
 blink = true
-wander = false
+wander = true
 shadow = true
 click_through = true
 mode = "overlay"      # overlay | fullscreen | window
@@ -197,6 +199,12 @@ measurements in [docs/performance.md](docs/performance.md).
   two margins inwards). Lid frames run
   at 30 Hz, each blink draws its own close/open durations, and a dozing eye
   holds still — that is the idle floor.
+- Life is quantised so it stays nearly free: a breath is one of nine cached
+  iris sprites (twelve drawn steps over 2.2 s), a glance is a saccade that
+  settles in a few frames instead of easing, and the wake/click bloom is one
+  cached surface painted at an alpha. A frame is requested only when a breath
+  or bloom step changes, so the settled floor is still a still eye, and
+  `reduced_motion` holds the breath and the bloom entirely.
 - The static shell of each eye is rendered once into an offscreen surface,
   the iris/pupil into a small sprite, and the resting lid into its own top
   band. A resting frame is one shell blit, two iris blits, one lid blit and
@@ -230,7 +238,7 @@ look so the eyes read as spheres behind real eyelids at every size.
   - [x] R2 — coloured lids, lit seam, crisper glints
   - [x] R3 — normal window with glow/black stage and sparse dust
   - [x] R4 — the creature look: storybook material and states
-  - [ ] R5 — life: breathing, glances, stage glow pulse
+  - [x] R5 — life: breathing pupil, glances, wake/click bloom
   - [ ] R6 — docs, perf, sheets
 - [ ] follow the pointer across monitors and move between them
 - [ ] custom sclera/outline colours, not just the accent

@@ -55,7 +55,7 @@ fps = 60
 opacity = 1.0
 
 blink = true
-wander = false
+wander = true
 shadow = true
 
 # Fall drowsy after this many seconds without pointer movement (0 = never).
@@ -103,7 +103,7 @@ class Config:
     fps: int = 60
     opacity: float = 1.0
     blink: bool = True
-    wander: bool = False
+    wander: bool = True
     shadow: bool = True
     sleep_after: int = 60
     reactive: bool = True

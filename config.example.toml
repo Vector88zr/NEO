@@ -33,7 +33,9 @@ fps = 60
 opacity = 1.0
 
 blink = true
-wander = false
+
+# Look around on its own while the pointer is still.
+wander = true
 shadow = true
 
 # Window mode backdrop: "glow" (iris-derived emerald stage) or "black".
