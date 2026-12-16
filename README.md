@@ -28,11 +28,12 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
 - **Alive**: blinks, snaps its gaze on big pointer jumps, squints when you
   click it, and dozes off with half-closed lids after `sleep_after` seconds of
   stillness (any movement wakes it within 200 ms)
-- **A small creature, not a cartoon**: near-circular eyes with a large emerald
-  iris and large pupil, a wet spherical eyeball, and soft coloured lids of the
-  eye's own material — a dark lash line at rest, a lit dome and a bright
-  tapered seam when shut. A blink masks the eye instead of squashing it, so
-  the iris stays round
+- **A small creature, not a cartoon**: near-circular eyes with a mint-cream
+  sclera, an emerald iris that fills most of the opening, a huge near-black
+  pupil, a deep forest-teal edge and soft emerald lids of the eye's own
+  material — no hood at all while the eye is open, so it reads as a clean
+  round creature, and a bright, smiling seam when shut. A blink masks the eye
+  instead of squashing it, so the iris stays round
 - **Change it while it runs**: edit the config (applied within a second) or
   talk to the running instance with `ctl`
 - **Lightweight**: cached eye surfaces, a frame clock that only runs while
@@ -72,7 +73,7 @@ theme = "matrix"
 size = "420x200"
 eye_ratio = 1.06
 spread = 0.05
-pupil = 0.52
+pupil = 0.60
 max_eye = 0
 position = "center"
 margin = 72
@@ -113,7 +114,7 @@ python3 neo_eyes.py ctl quit
 In fullscreen the pair is capped at 28 % of the output height; set `max_eye`
 to your own limit if you want bigger or smaller eyes. Leaving fullscreen
 restores the previous size, position and margin. In `window` mode the pair is
-capped at 44 % of the window height so the stage stays visible around it, the
+capped at 48 % of the window height so the stage stays visible around it, the
 window is a normal client (Hyprland tiles it unless you float it), and
 `size` is its starting size — the user can drag-resize it freely.
 
@@ -186,12 +187,14 @@ measurements in [docs/performance.md](docs/performance.md).
   sampling rate drops to 10 Hz; a moving pointer is sampled at `fps`.
 - The eye is painted whole — sphere shading, sclera, iris — and then **cut
   open by its own lids**: each margin is an arc of the eye's ellipse anchored
-  at the canthi, and the lid surface is a dome of the eye's own dark emerald.
-  At rest the upper lid rests a little over the iris with a dark lash line;
-  when the lids meet it becomes a bright, bowed seam. A blink is therefore a
-  mask over a round iris, never a vertical squash.
+  at the canthi, and the lid surface is a dome of the eye's own emerald, lit
+  on its crown with a mint rim. While the eye is open there is no lid at all,
+  so it reads as a clean round opening; when the lids meet the margin becomes
+  a bright, smiling seam. A blink is therefore a mask over a round iris, never
+  a vertical squash.
 - Blink, doze and squint share one lid pose with different weights (a doze
-  drops mostly the upper lid, a squint narrows symmetrically). Lid frames run
+  drops mostly the upper lid, a squint narrows symmetrically and slopes the
+  two margins inwards). Lid frames run
   at 30 Hz, each blink draws its own close/open durations, and a dozing eye
   holds still — that is the idle floor.
 - The static shell of each eye is rendered once into an offscreen surface,
@@ -222,12 +225,13 @@ look so the eyes read as spheres behind real eyelids at every size.
   - [x] M4 — spherical eyeball, emerald iris material, masked eyelids,
         contact sheet, measured cost
   - [ ] M5 — presets, autostart, docs, tag `v0.3.0`
-- [ ] v0.4 — the creature pass ([R1–R5](docs/requirements.md#12-the-creature-pass-r1r5))
+- [ ] v0.4 — the creature pass ([R1–R6](docs/requirements.md#12-the-creature-pass-r1r6))
   - [x] R1 — rounder geometry, larger iris and pupil
   - [x] R2 — coloured lids, lit seam, crisper glints
   - [x] R3 — normal window with glow/black stage and sparse dust
-  - [ ] R4 — breathing, glances, glow
-  - [ ] R5 — docs, perf, sheets
+  - [x] R4 — the creature look: storybook material and states
+  - [ ] R5 — life: breathing, glances, stage glow pulse
+  - [ ] R6 — docs, perf, sheets
 - [ ] follow the pointer across monitors and move between them
 - [ ] custom sclera/outline colours, not just the accent
 - [ ] a small settings panel

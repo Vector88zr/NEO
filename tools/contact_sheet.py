@@ -25,8 +25,8 @@ STATES = [
     ("open", dict(openness=1.0)),
     ("half", dict(openness=0.5)),
     ("shut", dict(openness=0.0)),
-    ("doze", dict(openness=1.0, lid=0.55, scale=0.72)),
-    ("squint", dict(openness=1.0, squint=0.55)),
+    ("doze", dict(openness=1.0, lid=0.75, scale=0.72)),
+    ("squint", dict(openness=1.0, squint=1.0)),
 ]
 SIZES = [(80, 60), (110, 64), (170, 90), (240, 120), (360, 170), (798, 296)]
 

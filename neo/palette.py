@@ -25,25 +25,28 @@ BUILTIN_THEMES = {
 THEME_NAMES = ("auto", "omarchy", *BUILTIN_THEMES)
 
 # NEO's iris is emerald first; a theme tints it instead of replacing it.
-EMERALD = (0.09, 0.62, 0.38)
-IRIS_ACCENT = 0.18       # how much of the theme accent reaches the iris
-IRIS_ACCENT_NEUTRAL = 0.55   # grey themes keep more of their own colour
+EMERALD = (0.06, 0.68, 0.32)
+IRIS_ACCENT = 0.12       # how much of the theme accent reaches the iris
+IRIS_ACCENT_NEUTRAL = 0.50   # grey themes keep more of their own colour
 
 
 def iris_material(accent):
     """Return (base, inner light, deep edge, bounce light) for the iris.
 
     The accent is mixed *into* the emerald, so every theme still reads as
-    NEO. A near-grey accent (``mono``) would vanish under a 30% mix, so it
-    keeps a larger share and the iris becomes a pale mineral green.
+    NEO. A near-grey accent (``mono``) would vanish under the 12% mix, so it
+    keeps a much larger share and the iris becomes a pale mineral green.
     """
     keep = IRIS_ACCENT_NEUTRAL if saturation(accent) < 0.18 else IRIS_ACCENT
     base = mix(EMERALD, accent, keep)
+    light = mix(base, (1.0, 1.0, 1.0), 0.38)
     return (
         base,
-        mix(base, (1.0, 1.0, 1.0), 0.46),
-        shade(mix(base, (0.0, 0.0, 0.0), 0.18), 0.34),
-        mix(accent, (1.0, 1.0, 1.0), 0.52),
+        light,
+        shade(mix(base, (0.0, 0.0, 0.0), 0.22), 0.36),
+        # The rim light is the iris's own light, not a wash of the accent:
+        # a mint-white that keeps the creature green in every theme.
+        mix(light, (1.0, 1.0, 1.0), 0.35),
     )
 
 
@@ -164,12 +167,19 @@ def build_palette(config: Config) -> Palette:
         base = (parse_hex(config.accent), *base[1:])
     accent, sclera_hi, sclera_lo, outline = base
     iris_base, iris_hi, iris_lo, iris_rim = iris_material(accent)
-    # The lids are made of the eye's own material, not of skin or sclera: a
-    # dark dome that shades the eyeball, a lit crown, and a bright margin.
-    lid_lo = shade(mix(iris_base, outline, 0.55), 0.50)
-    lid_hi = mix(lid_lo, mix(iris_base, sclera_hi, 0.45), 0.55)
-    lid_edge = mix(iris_hi, (1.0, 1.0, 1.0), 0.35)
-    seam = mix(lid_edge, (1.0, 1.0, 1.0), 0.55)
+    # The sclera belongs to the creature, not to the desktop: a milky
+    # mint-cream that carries the iris's light instead of the theme's cold
+    # white. This is what stops the eye reading as a glass marble.
+    sclera_hi = mix(mix(iris_hi, (1.0, 1.0, 1.0), 0.78), sclera_hi, 0.06)
+    sclera_lo = mix(sclera_hi, mix(iris_base, iris_hi, 0.65), 0.35)
+    # The edge is a deep forest-teal, never the theme's navy or black, and
+    # the lids are made of the eye's own material: a soft dome that shades
+    # the eyeball, a lit crown, and a bright mint margin.
+    outline = shade(mix(outline, iris_lo, 0.55), 0.80)
+    lid_lo = shade(mix(iris_base, outline, 0.38), 0.60)
+    lid_hi = mix(lid_lo, mix(iris_hi, sclera_hi, 0.25), 0.45)
+    lid_edge = mix(iris_hi, (1.0, 1.0, 1.0), 0.30)
+    seam = mix(lid_edge, (1.0, 1.0, 1.0), 0.60)
     return Palette(
         name=name,
         accent=accent,
@@ -180,7 +190,7 @@ def build_palette(config: Config) -> Palette:
         sclera_hi=sclera_hi,
         sclera_lo=sclera_lo,
         outline=outline,
-        pupil=shade(outline, 0.6),
+        pupil=shade(outline, 0.55),
         lid_hi=lid_hi,
         lid_lo=lid_lo,
         lid_edge=lid_edge,

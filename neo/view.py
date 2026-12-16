@@ -23,12 +23,12 @@ class EyesView(RenderMixin):
     BLINK_OPEN = 0.130    # s, reopening is slower than closing
     BLINK_LAG = 0.012     # s, the right eye trails the left by a hair
     IDLE_AFTER = 2.5      # s before wandering / slow polling
-    SLEEP_LID = 0.55      # lid droop while dozing
+    SLEEP_LID = 0.75      # lid droop while dozing
     SLEEP_PUPIL = 0.72    # pupil scale while dozing
     WAKE_RATE = 14.0      # 1/s, opening again is quick (C3: under 200 ms)
     DOZE_RATE = 1.2       # 1/s, falling asleep is slow
     SACCADE_TIME = 0.12   # s, a big target jump snaps instead of sweeping (B4)
-    SCENE_EYE = 0.44      # window mode: eye height as a fraction of the window
+    SCENE_EYE = 0.48      # window mode: eye height as a fraction of the window
 
     def __init__(self, config: Config, palette: Palette, cursor: HyprCursor,
                  tracker: WindowTracker, demo: bool = False) -> None:
@@ -140,23 +140,28 @@ class EyesView(RenderMixin):
         """One pose per eye: blink, drowsiness and squint share this model.
 
         They stay distinct by weighting: a blink moves both lids, a squint
-        narrows symmetrically, and drowsiness drops the upper lid while the
-        lower one barely moves, which is what a sleepy eye looks like.
+        narrows both and slopes them inwards, and drowsiness drops the upper
+        lid far more than the lower one, which is what a sleepy eye looks
+        like.
         """
         droop = min(max(self.lid, 0.0), 0.9)
-        squint = min(max(self.squint_level, 0.0), 0.9)
+        squint = min(max(self.squint_level, 0.0), 1.0)
         poses = []
-        for openness in self.openness_eyes:
+        for index, openness in enumerate(self.openness_eyes):
             blink = 1.0 - openness
-            upper = min(1.0, blink + 0.72 * droop + 0.73 * squint)
-            lower = min(1.0, blink ** 1.6 + 0.28 * droop + 0.73 * squint)
-            poses.append(Lid(upper, lower))
+            # The upper lid does most of the work, as a real blink does; the
+            # lower one only follows late. A doze and a squint close both.
+            upper = min(1.0, blink ** 0.80 + 1.00 * droop + 0.58 * squint)
+            lower = min(1.0, blink ** 2.40 + 0.70 * droop + 0.34 * squint)
+            # A squint slopes inwards, towards the nose, like a sly smile.
+            tilt = (0.10 if index == 0 else -0.10) * squint
+            poses.append(Lid(upper, lower, tilt))
         return poses[0], poses[1]
 
     def squint(self) -> None:
         """C4: a short squint; only when interactive clicks can reach us."""
         if self.config.reactive and not self.config.reduced_motion:
-            self.squint_level = 0.55
+            self.squint_level = 1.0
 
     # -- state ------------------------------------------------------------- #
 

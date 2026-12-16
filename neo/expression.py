@@ -18,6 +18,7 @@ class Lid:
 
     upper: float = 0.0
     lower: float = 0.0
+    tilt: float = 0.0       # radians, the lid's playful inward slope
 
     @property
     def idle(self) -> bool:
