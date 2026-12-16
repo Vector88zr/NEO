@@ -36,9 +36,9 @@ size = "360x170"
 # the eyes as a fraction of the window width, pupil is the pupil radius over
 # the iris radius. max_eye caps the eye height in pixels (0 = no limit; the
 # fullscreen mode picks a limit on its own).
-eye_ratio = 1.28
-spread = 0.08
-pupil = 0.44
+eye_ratio = 1.06
+spread = 0.05
+pupil = 0.52
 max_eye = 0
 
 # Where the eyes sit: "top", "center" or "bottom".
@@ -87,9 +87,9 @@ class Config:
     theme: str = "auto"
     accent: str = ""
     size: str = "360x170"
-    eye_ratio: float = 1.28
-    spread: float = 0.08
-    pupil: float = 0.44
+    eye_ratio: float = 1.06
+    spread: float = 0.05
+    pupil: float = 0.52
     max_eye: int = 0
     position: str = "top"
     margin: int = 72

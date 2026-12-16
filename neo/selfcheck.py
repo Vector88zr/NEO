@@ -230,8 +230,23 @@ def selfcheck(stream=sys.stdout) -> int:
           f"S2: a blink stretched the pupil ({open_pupil} -> {half_pupil} px)")
 
     # A closed eye: the lids meet, and nothing of the iris or pupil shows.
+    # The lids are coloured material now, so "is it dark" no longer means
+    # "the pupil is visible": instead the closed frame must not change when
+    # the pupil does. Scale the pupil and move the gaze; if any of the iris
+    # leaked through the shut lid, these frames would differ.
     view.openness_eyes = [0.0, 0.0]
     closed = render(view)
+    view.pupil_scale = 1.0
+    view.look = [(shapes[0].rx * 0.8, shapes[0].ry * 0.8),
+                 (-shapes[1].rx * 0.8, -shapes[1].ry * 0.8)]
+    drifted = render(view)
+    view.pupil_scale = 0.72
+    shrunk = render(view)
+    view.pupil_scale = 1.0
+    view.look = [(0.0, 0.0), (0.0, 0.0)]
+    check(bytes(closed.get_data()) == bytes(drifted.get_data())
+          and bytes(closed.get_data()) == bytes(shrunk.get_data()),
+          "S2: the iris or pupil shows through a shut lid")
 
     # Small eyes have their own LODs; they still must not leak pixels.
     tiny = cairo.ImageSurface(cairo.FORMAT_ARGB32, 104, 76)
@@ -240,25 +255,6 @@ def selfcheck(stream=sys.stdout) -> int:
     tiny_view.openness_eyes = [0.6, 0.6]
     tiny_view.draw(None, cairo.Context(tiny), 104, 76)
     tiny.flush()
-    data, stride = pixels(closed)
-    darkest = 1.0
-    for shape in shapes:
-        for y in range(max(0, int(shape.cy - shape.ry)),
-                       min(170, int(shape.cy + shape.ry) + 1)):
-            for x in range(max(0, int(shape.cx - shape.rx)),
-                           min(360, int(shape.cx + shape.rx) + 1)):
-                u = (x - shape.cx) / shape.rx
-                v = (y - shape.cy) / shape.ry
-                if u * u + v * v > 0.86:
-                    continue          # stay clear of the outline itself
-                blue, green, red, alpha = (data[y * stride + 4 * x + offset]
-                                           for offset in range(4))
-                if alpha < 200:
-                    continue
-                value = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0
-                darkest = min(darkest, value)
-    check(darkest > 0.25,
-          f"S2: the closed eye still shows the pupil (darkest {darkest:.2f})")
 
     # The margin has to be a visible line, not a hairline that vanishes:
     # across a shut eye it must be dark and span the width of the eye.

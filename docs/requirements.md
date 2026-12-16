@@ -90,7 +90,7 @@ Three promises, in order of importance:
 | ID | Pri | Requirement |
 |----|-----|-------------|
 | D1 | P0 | The drawing scales to any size from 80×60 px to 3840×2160 px with no clipping, no sub-pixel shimmer, and no layout change in proportions. |
-| D2 | P0 | Separate tunables replace the hardcoded proportions: `eye_ratio` (rx/ry, default 1.28), `spread` (gap, default 0.08 of width), `pupil` (default 0.44 of iris), `max_eye` (px cap, default 0). |
+| D2 | P0 | Separate tunables replace the hardcoded proportions: `eye_ratio` (rx/ry, default 1.06), `spread` (gap, default 0.05 of width), `pupil` (default 0.52 of iris), `max_eye` (px cap, default 0). |
 | D3 | P0 | In `fullscreen`, the composition is centred and the eye pair is capped by `max_eye` (default: 28 % of the output height) so it reads as "a big pair of eyes", not as two blobs. |
 | D4 | P1 | Look tuning: gradient iris, specular highlight (fixed at ~10 o'clock), soft lid shadow, optional rim light. Highlights must not scale below 1.5 % of the eye width. |
 | D5 | P1 | Compositions: `pair` (default), `single` (one eye, centred), `grid` (2×2, for the "monitor with eyes" look). |
@@ -126,13 +126,14 @@ sphere behind real eyelids, without leaving the theme system.
 | ID | Pri | Requirement |
 |----|-----|-------------|
 | V1 | P0 | The eyeball reads as a sphere: a broad specular on the upper left, light falling away towards every edge rather than only the bottom, and a little iris colour bouncing into the lower lid. |
-| V2 | P0 | The iris carries the identity: a bright ring just outside the pupil, tapered radial fibres, a collarette, a few crypts, a thin limbal rim and two soft highlights. Below a 16 px iris radius the texture is dropped, so small eyes stay clean instead of noisy. |
+| V2 | P0 | The iris carries the identity: it fills 70 % of the eye height and the pupil 52 % of the iris; a bright ring just outside the pupil, tapered radial fibres, a collarette, a few crypts, a thin limbal rim and two soft highlights. Below a 16 px iris radius the texture is dropped, so small eyes stay clean instead of noisy. |
 | V3 | P0 | The emerald identity survives the theme system: an accent is always mixed *into* the emerald base rather than replacing it, so every palette still reads as NEO. |
-| V4 | P0 | Eyelids follow the eyeball. A margin is an arc of the eye's own ellipse, anchored at the canthi, and the lid surface is made of the eye's own material — no skin, no face, no eyebrows. |
+| V4 | P0 | Eyelids follow the eyeball. A margin is an arc of the eye's own ellipse, anchored at the canthi; the lid surface is a dome of the eye's own dark emerald, lit on its crown, resting a little over the top of the iris and finished with a dark lash line — no skin, no face, no eyebrows. |
 | V5 | P0 | A blink is a mask, never a squash: the iris stays round, both margins reach the midline together, and a shut eye shows no iris or pupil at all. |
 | V6 | P0 | A completed blink returns to the resting frame byte for byte, and no state paints a pixel outside the eye bounds. |
-| V7 | P0 | Blink, doze and squint share one lid pose with different weights: a blink moves both lids, a squint narrows symmetrically, and doze drops mostly the upper lid. A crease appears as the lid travels and a shut eye gets a bowed seam, not a ruler line. |
+| V7 | P0 | Blink, doze and squint share one lid pose with different weights: a blink moves both lids, a squint narrows symmetrically, and doze drops mostly the upper lid. A crease appears as the lid travels and a shut eye gets a bright, bowed seam that tapers into the canthi, not a ruler line. |
 | V8 | P1 | Blinks vary: close and open durations drawn per blink (±15 %), an occasional double blink, and a few milliseconds of lag between the eyes. |
+| V10 | P0 | The pair reads as a small creature: near-circular eyes (`eye_ratio` 1.06), a close-set pair (`spread` 0.05), a large bright emerald iris with a large pupil, soft rounded lids of the eye's own coloured material, and a bright seam when shut. The resting look is cached, so the extra lid surface costs one blit, not a redraw. |
 | V9 | P0 | Lid frames are paced at 30 Hz, and the redesign must not cost more than 1.3× the M3 frame budget in any mode — measured 1.21–1.23× at overlay size and 1.20–1.23× at fullscreen size (see [performance.md](performance.md)). |
 
 ## 5. Non-functional requirements
@@ -299,3 +300,33 @@ Still open for v0.2: D4 (partial: no idle drift easing), D5, E4, A7, C5–C6.
   PSS, startup, the app's own timers), `tools/frame_floor.py` for the GTK floor,
   and `ctl status` for the live counters; results and method are recorded in
   [performance.md](performance.md).
+
+## 12. The creature pass (R1–R5)
+
+The v0.4 brief turns the pair from realistic eyes into a cute, living digital
+creature: near-circular eyes, large vibrant emerald irises, soft coloured
+lids, an atmospheric background, delivered in five reviewable steps.
+
+Decisions taken with the user before R1:
+
+- **Q6 — environment.** The dark, softly glowing backdrop with sparse
+  particles lives in a normal app window that the user can fullscreen
+  themselves (F11 / Super+F). The window background may derive from the iris
+  colour or be pure black. (This replaces the v0.2 "fullscreen is a cut layer
+  surface" behaviour in R3.)
+- **Q7 — proportions.** `eye_ratio` 1.06 with a large pupil (`pupil` 0.52);
+  the iris fills 70 % of the eye height while keeping the 8 % gaze margin.
+- **Q8 — lids.** Lids are coloured, not skin-toned, with a bright closed seam.
+  The v0.3 "no skin colour" rule is retired; lids are still a mask anchored at
+  the canthi and never a squash.
+- **Q5 (revised) — structure.** The single file is replaced by the `neo/`
+  package (`neo_eyes.py` stays the entry point); a professional project
+  layout, done in `2b4cbe7`.
+
+| Step | Contents | State |
+|------|----------|-------|
+| R1 — geometry | rounder eyes, closer pair, larger iris and pupil, gaze reach recomputed | ✓ |
+| R2 — material | coloured lid dome with lit crown and dark lash, bright tapered seam when shut, crisper glints, mint sclera bounce | ✓ |
+| R3 — window + environment | normal resizable window, F11/Super+F fullscreen, atmospheric background baked into the cache, sparse particles | next |
+| R4 — life | breathing pupil, occasional glances, glow pulse driven by the existing ticks | |
+| R5 — docs, perf, sheets | contact sheets regenerated, measurements restated, README/docs | |

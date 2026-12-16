@@ -23,10 +23,11 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
 - **Alive**: blinks, snaps its gaze on big pointer jumps, squints when you
   click it, and dozes off with half-closed lids after `sleep_after` seconds of
   stillness (any movement wakes it within 200 ms)
-- **Not a cartoon**: the eyeball is shaded as a wet sphere, the emerald iris
-  has a bright inner ring, tapered fibres, a collarette and a limbal rim, and
-  the eyelids are folds of the eye's own material that follow its curvature —
-  a blink masks the eye instead of squashing it, so the iris stays round
+- **A small creature, not a cartoon**: near-circular eyes with a large emerald
+  iris and large pupil, a wet spherical eyeball, and soft coloured lids of the
+  eye's own material — a dark lash line at rest, a lit dome and a bright
+  tapered seam when shut. A blink masks the eye instead of squashing it, so
+  the iris stays round
 - **Change it while it runs**: edit the config (applied within a second) or
   talk to the running instance with `ctl`
 - **Lightweight**: cached eye surfaces, a frame clock that only runs while
@@ -64,9 +65,9 @@ change is picked up in about a second:
 ```toml
 theme = "matrix"
 size = "420x200"
-eye_ratio = 1.28
-spread = 0.08
-pupil = 0.44
+eye_ratio = 1.06
+spread = 0.05
+pupil = 0.52
 max_eye = 0
 position = "center"
 margin = 72
@@ -166,16 +167,19 @@ measurements in [docs/performance.md](docs/performance.md).
   sampling rate drops to 10 Hz; a moving pointer is sampled at `fps`.
 - The eye is painted whole — sphere shading, sclera, iris — and then **cut
   open by its own lids**: each margin is an arc of the eye's ellipse anchored
-  at the canthi, and the lid surface is a fold of the same material. A blink
-  is therefore a mask over a round iris, never a vertical squash.
+  at the canthi, and the lid surface is a dome of the eye's own dark emerald.
+  At rest the upper lid rests a little over the iris with a dark lash line;
+  when the lids meet it becomes a bright, bowed seam. A blink is therefore a
+  mask over a round iris, never a vertical squash.
 - Blink, doze and squint share one lid pose with different weights (a doze
   drops mostly the upper lid, a squint narrows symmetrically). Lid frames run
   at 30 Hz, each blink draws its own close/open durations, and a dozing eye
   holds still — that is the idle floor.
-- The static shell of each eye is rendered once into an offscreen surface and
-  the iris/pupil into a small sprite. A resting frame is one blit, two iris
-  blits and two outlines instead of ~20 cairo operations, and nothing is
-  redrawn when the gaze has settled.
+- The static shell of each eye is rendered once into an offscreen surface,
+  the iris/pupil into a small sprite, and the resting lid into its own top
+  band. A resting frame is one shell blit, two iris blits, one lid blit and
+  two outlines instead of ~20 cairo operations, and nothing is redrawn when
+  the gaze has settled.
 - Iris texture (fibres, crypts, collarette) is dropped below a 16 px iris
   radius, and the crease below an 18 px eye radius, so small eyes stay clean
   instead of noisy.
@@ -199,6 +203,12 @@ look so the eyes read as spheres behind real eyelids at every size.
   - [x] M4 — spherical eyeball, emerald iris material, masked eyelids,
         contact sheet, measured cost
   - [ ] M5 — presets, autostart, docs, tag `v0.3.0`
+- [ ] v0.4 — the creature pass ([R1–R5](docs/requirements.md#12-the-creature-pass-r1r5))
+  - [x] R1 — rounder geometry, larger iris and pupil
+  - [x] R2 — coloured lids, lit seam, crisper glints
+  - [ ] R3 — normal window with environment background
+  - [ ] R4 — breathing, glances, glow
+  - [ ] R5 — docs, perf, sheets
 - [ ] follow the pointer across monitors and move between them
 - [ ] custom sclera/outline colours, not just the accent
 - [ ] a small settings panel

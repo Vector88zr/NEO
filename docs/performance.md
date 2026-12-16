@@ -1,4 +1,4 @@
-# Performance notes (v0.3, M4)
+# Performance notes (v0.3, M4; R1–R2 note)
 
 Measured on 2026-12-14, Hyprland on a single 1536×864 logical output (HDMI-A-1,
 26 px bar), Python 3.13, GTK 4, `GSK_RENDERER=cairo`, 4-core CPU. "CPU" is the
@@ -136,3 +136,23 @@ idle runs really are idle.
 `tools/frame_floor.py` is the floor probe: a 360×170 transparent layer
 surface that paints one ellipse per frame at 30 Hz and prints its own
 CPU-per-paint, so the GTK cost can be measured apart from the eyes.
+
+## R1–R2 note (2026-12-16)
+
+R1 (geometry) and R2 (lid material) change only cached surfaces and sprites;
+the frame paths are the same. A headless cairo benchmark of `EyesView.draw`
+(300 frames, midnight theme, no GTK) against the `2b4cbe7` baseline:
+
+| Size | Frame | Baseline | R1–R2 |
+|------|-------|----------|-------|
+| 360×170 | rest | 0.34 ms | 0.43 ms |
+| 360×170 | blink | 2.47 ms | 2.90 ms |
+| 360×170 | track | 2.42 ms | 2.70 ms |
+| 798×296 | rest | 0.75 ms | 0.70 ms |
+| 798×296 | blink | 5.75 ms | 5.09 ms |
+| 798×296 | track | 5.78 ms | 5.79 ms |
+
+The extra resting lid blit is within noise at the overlay size; the larger
+iris sprite and the lid dome are still well under the old M4 cairo cost
+(the lid pass was simplified). End-to-end CPU numbers in `perf.py` remain the
+authority; this note only confirms R1–R2 did not add per-frame work.
