@@ -525,16 +525,25 @@ class App:
             # Anchoring nothing centres the surface on the output, and it is
             # only as large as the eyes, so nothing else is covered (N7).
             return
-        if self.config.position == "top":
-            Gtk4LayerShell.set_anchor(window, Gtk4LayerShell.Edge.TOP, True)
-            Gtk4LayerShell.set_margin(
-                window, Gtk4LayerShell.Edge.TOP, self.config.margin
-            )
-        elif self.config.position == "bottom":
-            Gtk4LayerShell.set_anchor(window, Gtk4LayerShell.Edge.BOTTOM, True)
-            Gtk4LayerShell.set_margin(
-                window, Gtk4LayerShell.Edge.BOTTOM, self.config.margin
-            )
+        top = Gtk4LayerShell.Edge.TOP
+        bottom = Gtk4LayerShell.Edge.BOTTOM
+        left = Gtk4LayerShell.Edge.LEFT
+        right = Gtk4LayerShell.Edge.RIGHT
+        # Each placement is the set of edges the pair is pinned to; the
+        # corners pin two of them, so the same margin reads as an inset from
+        # both sides.
+        anchors = {
+            "top": (top,),
+            "bottom": (bottom,),
+            "top-left": (top, left),
+            "top-right": (top, right),
+            "bottom-left": (bottom, left),
+            "bottom-right": (bottom, right),
+            "center": (),
+        }.get(self.config.position, (top,))
+        for edge in anchors:
+            Gtk4LayerShell.set_anchor(window, edge, True)
+            Gtk4LayerShell.set_margin(window, edge, self.config.margin)
 
     def _apply_monitor(self) -> None:
         name = self.config.monitor

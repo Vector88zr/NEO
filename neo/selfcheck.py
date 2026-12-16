@@ -8,7 +8,7 @@ import time
 
 import cairo
 
-from .config import Config, _coerce, parse_size
+from .config import POSITIONS, Config, _coerce, parse_size
 from .geometry import GAZE_MARGIN, eye_shapes, gaze_reach, iris_radius
 from .hyprland import HyprCursor, WindowTracker
 from .palette import build_palette
@@ -123,6 +123,15 @@ def selfcheck(stream=sys.stdout) -> int:
     try:
         _coerce("backdrop", "stars")
         check(False, "config: backdrop = 'stars' was accepted")
+    except ValueError:
+        pass
+    # Every placement coerces, the four corners included (R6).
+    check(all(_coerce("position", name) == name for name in POSITIONS)
+          and _coerce("position", "TOP-RIGHT") == "top-right",
+          "config: a placement did not coerce")
+    try:
+        _coerce("position", "left")
+        check(False, "config: position = 'left' was accepted")
     except ValueError:
         pass
 

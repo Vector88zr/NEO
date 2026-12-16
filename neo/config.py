@@ -16,7 +16,8 @@ from .util import log
 #  Configuration
 # --------------------------------------------------------------------------- #
 
-POSITIONS = ("top", "center", "bottom")
+POSITIONS = ("top", "center", "bottom",
+             "top-left", "top-right", "bottom-left", "bottom-right")
 MODES = ("overlay", "fullscreen", "window")
 BACKDROPS = ("glow", "black")
 
@@ -42,10 +43,11 @@ spread = 0.05
 pupil = 0.60
 max_eye = 0
 
-# Where the eyes sit: "top", "center" or "bottom".
+# Where the eyes sit: "top", "center", "bottom", or one of the four
+# corners (the pair sits in that corner of the output).
 position = "top"
 
-# Distance from the screen edge for "top" / "bottom", in pixels.
+# Distance from the screen edge or corner, in pixels.
 margin = 72
 
 # Pointer sampling rate in Hz. Drawing follows the compositor frame clock.

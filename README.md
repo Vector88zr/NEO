@@ -103,7 +103,7 @@ python3 neo_eyes.py ctl size 420x200
 python3 neo_eyes.py ctl eye_ratio 1.1
 python3 neo_eyes.py ctl spread 0.2
 python3 neo_eyes.py ctl pupil 0.5
-python3 neo_eyes.py ctl position center
+python3 neo_eyes.py ctl position center      # or a corner: top-right
 python3 neo_eyes.py ctl blink off
 python3 neo_eyes.py ctl fullscreen    # eyes on the whole output, or: ctl overlay
 python3 neo_eyes.py ctl window        # normal app window with the stage
@@ -113,8 +113,12 @@ python3 neo_eyes.py ctl sleep_after 0   # never doze off
 python3 neo_eyes.py ctl quit
 ```
 
-In fullscreen the pair is capped at 28 % of the output height; set `max_eye`
-to your own limit if you want bigger or smaller eyes. Leaving fullscreen
+In overlay the pair can sit `top`, `center` or `bottom`, or be pinned to one
+of the four corners (`top-left`, `top-right`, `bottom-left`, `bottom-right`);
+`margin` is then the inset from the edge, or from both edges in a corner.
+The CLI takes the same names: `--position bottom-right`. In fullscreen the
+pair is capped at 28 % of the output height; set `max_eye` to your own limit
+if you want bigger or smaller eyes. Leaving fullscreen
 restores the previous size, position and margin. In `window` mode the pair is
 capped at 48 % of the window height so the stage stays visible around it, the
 window is a normal client (Hyprland tiles it unless you float it), and
