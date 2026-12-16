@@ -294,7 +294,9 @@ Still open for v0.2: D4 (partial: no idle drift easing), D5, E4, A7, C5–C6.
   at 1:1 into `docs/screenshots/` (size ramp, overlay states, fullscreen
   states, three palettes, the window stage and the breath/bloom) — the manual
   half of AC-5, and the sheet that has to be reviewed before the look is
-  called done.
+  called done. The design review script under
+  `.opencode/skills/neo-creature-design/scripts/` renders the same look at 2×
+  plus a life grid.
 - Scripted: `python3 neo_eyes.py --selfcheck` renders nothing and checks the
   geometry grid, the linear scaling, and the config bounds; it exits non-zero
   on an overflow, a broken ratio, a missing gaze margin or a bad coercion.
@@ -346,7 +348,7 @@ stage blit plus the cached eyes. In window mode `WindowTracker` falls back to
 | R3 — window + environment | normal resizable window, F11/Super+F fullscreen, atmospheric background baked into the cache, sparse particles | ✓ |
 | R4 — creature look | storybook material and states (Pass A): 82 % emerald iris, 60 % near-black pupil, mint sclera, deep forest-teal outline, emerald hood with lit crown and mint rim, glowing shut seam, no hood while open, mirrored squint | ✓ |
 | R5 — life | breathing pupil, occasional glances, a wake/click bloom; all driven by the existing ticks, drawn only when the picture changes (Pass B) | ✓ |
-| R6 — docs, perf, sheets | contact sheets regenerated, measurements restated, README/docs | |
+| R6 — docs, perf, sheets | contact sheets regenerated, measurements restated, README/docs, corner placements (A9) | ✓ |
 
 R4 details (Pass A, after studying the user's reference sheet): the sclera is
 a mint-cream derived from the iris rather than the theme's cold white; the
@@ -368,9 +370,9 @@ emerald hood, seam brighter than the hood, a lit lower iris, a visible sclera
 ring and a mirrored squint).
 
 R5 details (Pass B): a still, awake creature breathes — one slow swell of the
-pupil (5 % of its radius) every 8–15 s, quantised into 16 drawn steps so a
-breath costs a handful of frames instead of a second of 30 Hz animation, and
-served from a small cache of iris sprites so even a breath frame is a blit.
+pupil (5 % of its radius) every 8–15 s, quantised into twelve drawn steps so
+a breath costs a handful of frames instead of a second of 30 Hz animation, and
+served from nine cached iris sprites so even a breath frame is a blit.
 While the pointer is still it glances: a saccade to a random point within
 `gaze_reach`, a short hold, then back to centre, about every four seconds
 (`wander = true` is now the default). Waking from a doze, or being clicked,
@@ -382,3 +384,15 @@ the bloom. Only steps in the breath or the bloom request a frame, and
 `--selfcheck` asserts the pupil range across a breath, its pacing, the bloom's
 rise and exact settle, the glance's reach and return, and that no life frame
 paints outside the eye.
+
+R6 details: the pass closes with the sheets and the numbers.
+`tools/contact_sheet.py` regenerates every sheet in `docs/screenshots/` (size
+ramp, overlay states, fullscreen states, three palettes, the window stage)
+and now also `life.png` (rest, a breath at its peak, the bloom on glow and on
+black); the design review script adds `life-grid.png`. Running the whole set
+against the R6 tree reproduces the R4 sheets byte-for-byte — the life work is
+motion only, the resting look is unchanged. Measurements are restated in
+[docs/performance.md](performance.md), including the honest caveat that the
+GTK paint floor had drifted from 2.5 to 3.8 ms/paint between sessions, so the
+frame counts, not the absolute CPU percentages, are what compare across days.
+`overlay` also gained the four corner placements (A9) in this step.

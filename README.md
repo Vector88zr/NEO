@@ -224,8 +224,10 @@ measurements in [docs/performance.md](docs/performance.md).
 ## Roadmap
 
 The next release is specified in [docs/requirements.md](docs/requirements.md).
-v0.2 made the eyes *alive* and gave them a fullscreen mode; v0.3 redoes the
-look so the eyes read as spheres behind real eyelids at every size.
+v0.2 made the eyes *alive* and gave them a fullscreen mode; v0.3 redid the
+look so the eyes read as spheres behind real eyelids at every size; v0.4 makes
+them a rounder, cuter creature — storybook material, a breathing pupil,
+glances of its own, and a soft bloom when it wakes.
 
 - [x] v0.1 — overlay eyes that follow the pointer, theme-aware, live config
 - [x] v0.2 — scalable, expressive eyes and a `fullscreen` mode
@@ -237,13 +239,13 @@ look so the eyes read as spheres behind real eyelids at every size.
   - [x] M4 — spherical eyeball, emerald iris material, masked eyelids,
         contact sheet, measured cost
   - [ ] M5 — presets, autostart, docs, tag `v0.3.0`
-- [ ] v0.4 — the creature pass ([R1–R6](docs/requirements.md#12-the-creature-pass-r1r6))
+- [x] v0.4 — the creature pass ([R1–R6](docs/requirements.md#12-the-creature-pass-r1r6))
   - [x] R1 — rounder geometry, larger iris and pupil
   - [x] R2 — coloured lids, lit seam, crisper glints
   - [x] R3 — normal window with glow/black stage and sparse dust
   - [x] R4 — the creature look: storybook material and states
   - [x] R5 — life: breathing pupil, glances, wake/click bloom
-  - [ ] R6 — docs, perf, sheets
+  - [x] R6 — docs, perf, sheets, corner placements
 - [ ] follow the pointer across monitors and move between them
 - [ ] custom sclera/outline colours, not just the accent
 - [ ] a small settings panel
