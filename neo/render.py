@@ -20,6 +20,8 @@ class RenderMixin:
     """The painting half of EyesView: sprite caches, masks and lids."""
 
     IRIS_DETAIL_MIN = 16.0   # px of iris radius below which texture is noise
+    REST_UPPER = 0.10        # upper lid droop at rest, fraction of the eye
+    REST_LOWER = 0.0         # lower lid rests on the bottom rim
 
     # -- painting ---------------------------------------------------------- #
 
@@ -93,6 +95,11 @@ class RenderMixin:
             cr.paint()
             for index, shape in enumerate(shapes):
                 self._blit_iris(cr, shape, index)
+            # The resting lid is the one thing that has to sit over the iris.
+            # It is cached, so the rest state stays one blit plus two irises
+            # even though the lid now rests on top of the iris.
+            cr.set_source_surface(self._lid_rest, *self._lid_box[:2])
+            cr.paint()
         else:
             for index, shape in enumerate(shapes):
                 lid = lids[index]
@@ -134,6 +141,17 @@ class RenderMixin:
         y1 = min(int(math.ceil(self.height)), int(math.ceil(bottom + pad)))
         self._backdrop_box = (x0, y0, max(1, x1 - x0), max(1, y1 - y0))
         self._backdrop = self._build_backdrop(shapes)
+        # The resting lids are cached too: they are painted over the irises,
+        # so their surface only has to cover the top band of the eyes.
+        extent = (self.REST_UPPER + 0.34) * shapes[0].ry
+        lx0 = max(0, int(math.floor(left - 2.0)))
+        ly0 = max(0, int(math.floor(top - 2.0)))
+        lx1 = min(int(math.ceil(self.width)), int(math.ceil(right + 2.0)))
+        ly1 = min(int(math.ceil(self.height)),
+                  int(math.ceil(max(shape.cy - shape.ry for shape in shapes)
+                                + extent)) + 2)
+        self._lid_box = (lx0, ly0, max(1, lx1 - lx0), max(1, ly1 - ly0))
+        self._lid_rest = self._build_rest_lids(shapes)
         iris_r = max(2.0, iris_radius(shapes[0].ry))
         self._iris_radius = iris_r
         self._iris_size = float(int(math.ceil(iris_r * 2.0 + 4.0)))
@@ -204,7 +222,7 @@ class RenderMixin:
         # Light bounces off the lower lid, carrying a little of the iris.
         bounce = cairo.LinearGradient(cx, cy + ry * 0.30, cx, cy + ry)
         bounce.add_color_stop_rgba(0.0, *palette.iris_rim, 0.0)
-        bounce.add_color_stop_rgba(1.0, *palette.iris_rim, 0.11)
+        bounce.add_color_stop_rgba(1.0, *palette.iris_rim, 0.20)
         cr.set_source(bounce)
         cr.paint()
 
@@ -251,17 +269,53 @@ class RenderMixin:
             cr.arc(0.0, 0.0, 1.0, start, end)
         cr.restore()
 
+    def _lid_radii(self, shape: EyeShape, lid: Lid) -> tuple[float, float]:
+        """The two margin heights above and below the centre, in pixels.
+
+        The upper lid never returns all the way to the eye's rim: it rests a
+        little over the top of the iris, which is what stops the pair reading
+        as two marbles. That resting pose is painted from the cache, so the
+        droop costs nothing per frame.
+        """
+        upper = min(1.0, self.REST_UPPER + (1.0 - self.REST_UPPER) * lid.upper)
+        return shape.ry * (1.0 - upper), shape.ry * (1.0 - lid.lower)
+
+    @staticmethod
+    def _shut_factor(ry: float, upper_r: float, lower_r: float) -> float:
+        """0 while the opening is wide, 1 once the two margins have met."""
+        shut = 1.0 - (upper_r + lower_r) / max(1.0, ry * 0.26)
+        return min(1.0, max(0.0, shut))
+
     def _aperture_path(self, cr: cairo.Context, shape: EyeShape,
                        lid: Lid) -> None:
         """The opening between the two lid margins, as one closed path."""
-        cx, cy, rx, ry = shape.cx, shape.cy, shape.rx, shape.ry
-        upper = ry * max(0.0, 1.0 - lid.upper)
-        lower = ry * max(0.0, 1.0 - lid.lower)
+        cx, cy, rx, _ry = shape.cx, shape.cy, shape.rx, shape.ry
+        upper, lower = self._lid_radii(shape, lid)
         cr.new_sub_path()
         cr.move_to(cx - rx, cy)
         self._lid_arc(cr, cx, cy, rx, upper, math.pi, math.tau)
         self._lid_arc(cr, cx, cy, rx, lower, 0.0, math.pi)
         cr.close_path()
+
+    def _seam_crescent(self, cr: cairo.Context, cx: float, cy: float,
+                       rx: float, ry: float, sag: float, shut: float) -> None:
+        """The lit lens between two shut lids, tapering into the canthi."""
+        top = ry * 0.030 * shut
+        cr.new_sub_path()
+        cr.move_to(cx - rx, cy)
+        cr.curve_to(cx - rx * 0.52, cy - top,
+                    cx + rx * 0.52, cy - top,
+                    cx + rx, cy)
+        cr.curve_to(cx + rx * 0.52, cy + sag * 1.7,
+                    cx - rx * 0.52, cy + sag * 1.7,
+                    cx - rx, cy)
+        cr.close_path()
+        light = cairo.LinearGradient(cx, cy - top, cx, cy + sag * 1.7)
+        light.add_color_stop_rgba(0.00, *self.palette.lid_edge, 0.55 * shut)
+        light.add_color_stop_rgba(0.45, *self.palette.seam, 0.92 * shut)
+        light.add_color_stop_rgba(1.00, *self.palette.lid_edge, 0.30 * shut)
+        cr.set_source(light)
+        cr.fill()
 
     @staticmethod
     def _seam_path(cr: cairo.Context, cx: float, cy: float, rx: float,
@@ -295,160 +349,164 @@ class RenderMixin:
         grad.add_color_stop_rgba(1.00, red, green, blue, 0.0)
         cr.set_source(grad)
 
+    def _build_rest_lids(self, shapes) -> cairo.ImageSurface:
+        """Cache the resting lid: the dome, its shadow and its lit margin."""
+        x0, y0, width, height = self._lid_box
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+        cr = cairo.Context(surface)
+        cr.set_operator(cairo.OPERATOR_CLEAR)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        cr.translate(-x0, -y0)
+        for shape in shapes:
+            self._paint_lids(cr, shape, Lid(), rest_only=True)
+        surface.flush()
+        return surface
+
     def _paint_lids(self, cr: cairo.Context, shape: EyeShape,
-                    lid: Lid) -> None:
-        """The lid surfaces, their cast shadow, the margin and the crease."""
+                    lid: Lid, rest_only: bool = False) -> None:
+        """The lid surfaces, their cast shadow and their margin.
+
+        Both lids are one material: a dome of NEO's own dark emerald, lit on
+        its crown, shadowed where it meets the eyeball, and finished with a
+        dark lash line while the eye is open. On a shut eye the two margins
+        meet in a single seam, so a closed eye is a dome with a bright, bowed
+        lens of light in it instead of a blank disc.
+
+        ``rest_only`` paints just the upper lid and its shadow, which is what
+        the cache holds: the lower lid at rest is only the bottom rim.
+        """
         palette = self.palette
         cx, cy, rx, ry = shape.cx, shape.cy, shape.rx, shape.ry
-        upper_r = ry * max(0.0, 1.0 - lid.upper)
-        lower_r = ry * max(0.0, 1.0 - lid.lower)
-        up_apex = cy - upper_r
-        low_apex = cy + lower_r
-        # 0 when the opening is still wide, 1 when the lids have met.
-        shut = max(0.0, 1.0 - (upper_r + lower_r) / max(1.0, ry * 0.26))
-        shut = min(1.0, shut)
-
+        upper_r, lower_r = self._lid_radii(shape, lid)
+        shut = 0.0 if rest_only else self._shut_factor(ry, upper_r, lower_r)
         # Under ~18 px of radius a crease is a dark bar, not a fold.
         fine = ry >= 18.0
+        up_apex = cy - upper_r
 
-        # The upper lid is a fold of the eye's own material: it catches the
-        # light on the margin, turns away into a crease, and lightens again
-        # towards the brow. Without that fold it is white on white.
-        top = cy - ry * 1.06
-        # The crease sits close to the margin, so the lid is mostly shadowed
-        # and only a thin lip at the edge catches the light. A fold lit over
-        # most of its height reads as a shell, not as skin over an eyeball.
-        crease = 0.66 + 0.28 * shut
-        lip = mix(palette.sclera_hi, (1.0, 1.0, 1.0), 0.16)
-        upper_fill = cairo.LinearGradient(cx, top, cx, max(up_apex, top + 1.0))
-        upper_fill.add_color_stop_rgba(
-            0.00, *mix(palette.sclera_lo, palette.outline, 0.30), 1.0)
-        upper_fill.add_color_stop_rgba(
-            0.20, *mix(palette.sclera_hi, palette.sclera_lo, 0.62), 1.0)
-        upper_fill.add_color_stop_rgba(
-            0.60, *mix(palette.sclera_hi, palette.sclera_lo,
-                       0.26 + 0.14 * shut), 1.0)
-        upper_fill.add_color_stop_rgba(
-            crease, *mix(palette.sclera_lo, palette.outline,
-                         0.26 - 0.10 * shut), 1.0)
-        upper_fill.add_color_stop_rgba(
-            crease + (1.0 - crease) * 0.55, *mix(lip, palette.sclera_lo, 0.15), 1.0)
-        upper_fill.add_color_stop_rgba(1.00, *lip, 1.0)
-        cr.set_source(upper_fill)
+        # -- the upper dome --------------------------------------------- #
+        top = cy - ry * 1.02
+        dome = cairo.LinearGradient(cx, top, cx, max(up_apex, top + 1.0))
+        dome.add_color_stop_rgb(0.00, *palette.lid_hi)
+        dome.add_color_stop_rgb(0.20, *mix(palette.lid_hi, palette.lid_lo, 0.55))
+        dome.add_color_stop_rgb(0.70, *palette.lid_lo)
+        dome.add_color_stop_rgb(0.90, *shade(palette.lid_lo, 0.80))
+        dome.add_color_stop_rgb(1.00, *mix(palette.lid_lo, palette.outline, 0.35))
         cr.new_sub_path()
         cr.move_to(cx - rx, cy)
         self._lid_arc(cr, cx, cy, rx, upper_r, math.pi, math.tau)
         # Back along the eye's own upper rim, so the fill needs no clip.
         self._lid_arc(cr, cx, cy, rx, ry, 0.0, -math.pi, negative=True)
         cr.close_path()
-        cr.fill()
+        cr.save()
+        cr.clip()
+        cr.set_source(dome)
+        cr.paint()
+        # The crown catches the light, so the dome reads as round, not flat.
+        sheen = cairo.RadialGradient(
+            cx - rx * 0.20, top + (up_apex - top) * 0.15, 0.0,
+            cx - rx * 0.10, top, max(rx, 1.0) * 1.10)
+        sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.28)
+        sheen.add_color_stop_rgba(0.55, 1.0, 1.0, 1.0, 0.10)
+        sheen.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0)
+        cr.set_source(sheen)
+        cr.paint()
+        cr.restore()
 
-        # The lower lid: lit along the margin, falling into shade below it.
-        bottom = cy + ry * 1.06
-        lower_fill = cairo.LinearGradient(
-            cx, min(low_apex, bottom - 1.0), cx, bottom)
-        lower_fill.add_color_stop_rgba(
-            0.00, *mix(palette.sclera_hi, palette.sclera_lo, 0.10), 1.0)
-        lower_fill.add_color_stop_rgba(
-            0.30, *mix(palette.sclera_hi, palette.sclera_lo, 0.40), 1.0)
-        lower_fill.add_color_stop_rgba(0.72, *palette.sclera_lo, 1.0)
-        lower_fill.add_color_stop_rgba(
-            1.00, *mix(palette.sclera_lo, palette.outline, 0.20), 1.0)
-        cr.set_source(lower_fill)
-        cr.new_sub_path()
-        cr.move_to(cx + rx, cy)
-        self._lid_arc(cr, cx, cy, rx, lower_r, 0.0, math.pi)
-        self._lid_arc(cr, cx, cy, rx, ry, math.pi, 0.0, negative=True)
-        cr.close_path()
-        cr.fill()
-
-        # A crease line appears as the upper lid travels, the way a real one
-        # does; it is a soft band, never a second lash line.
-        if fine and lid.upper > 0.22 and shut < 0.5:
-            cr.save()
-            _ellipse_path(cr, cx, cy, max(0.5, rx - 0.5), max(0.5, ry - 0.5))
-            cr.clip()
-            self._fold_shade(cr, cx, rx,
-                             0.10 * _smoothstep((lid.upper - 0.22) / 0.6))
-            cr.set_line_width(max(1.6, ry * 0.090))
-            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        # -- the lower lid ---------------------------------------------- #
+        if not rest_only:
+            bottom = cy + ry * 1.02
+            lower = cairo.LinearGradient(
+                cx, min(cy + lower_r, bottom - 1.0), cx, bottom)
+            lower.add_color_stop_rgb(
+                0.00, *mix(palette.lid_hi, palette.lid_lo, 0.30))
+            lower.add_color_stop_rgb(0.30, *palette.lid_lo)
+            lower.add_color_stop_rgb(1.00, *shade(palette.lid_lo, 0.70))
             cr.new_sub_path()
-            self._lid_arc(cr, cx, cy, rx * 0.95, upper_r + ry * 0.26,
-                          math.pi * 1.10, math.pi * 1.90)
-            cr.stroke()
-            cr.set_line_cap(cairo.LINE_CAP_BUTT)
+            cr.move_to(cx + rx, cy)
+            self._lid_arc(cr, cx, cy, rx, lower_r, 0.0, math.pi)
+            self._lid_arc(cr, cx, cy, rx, ry, math.pi, 0.0, negative=True)
+            cr.close_path()
+            cr.save()
+            cr.clip()
+            cr.set_source(lower)
+            cr.paint()
             cr.restore()
 
-        # Shadow thrown by the upper lid onto the eyeball, following the
-        # margin; the lower lid throws a much weaker one the other way.
-        depth = max(1.5, ry * 0.22)
+        # -- the shadow the lid throws on the eyeball ------------------- #
+        depth = max(1.5, ry * 0.24)
         cast = cairo.LinearGradient(cx, up_apex, cx, up_apex + depth)
-        cast.add_color_stop_rgba(0.00, *palette.outline, 0.32)
-        cast.add_color_stop_rgba(0.18, *palette.outline, 0.19)
-        cast.add_color_stop_rgba(0.50, *palette.outline, 0.06)
+        cast.add_color_stop_rgba(0.00, *palette.outline, 0.44)
+        cast.add_color_stop_rgba(0.20, *palette.outline, 0.22)
+        cast.add_color_stop_rgba(0.55, *palette.outline, 0.06)
         cast.add_color_stop_rgba(1.00, *palette.outline, 0.0)
         cr.set_source(cast)
         self._aperture_path(cr, shape, lid)
         cr.fill()
 
-        low_depth = max(1.0, ry * 0.12)
-        low_cast = cairo.LinearGradient(cx, low_apex - low_depth, cx, low_apex)
-        low_cast.add_color_stop_rgba(0.0, *palette.outline, 0.0)
-        low_cast.add_color_stop_rgba(1.0, *palette.outline, 0.12)
-        cr.set_source(low_cast)
-        self._aperture_path(cr, shape, lid)
-        cr.fill()
+        if not rest_only:
+            low_depth = max(1.0, ry * 0.12)
+            low_cast = cairo.LinearGradient(cx, cy + lower_r - low_depth,
+                                            cx, cy + lower_r)
+            low_cast.add_color_stop_rgba(0.0, *palette.outline, 0.0)
+            low_cast.add_color_stop_rgba(1.0, *palette.outline, 0.14)
+            cr.set_source(low_cast)
+            self._aperture_path(cr, shape, lid)
+            cr.fill()
 
-        # The margin itself: a thin dark line, tinted with the eye's own
-        # material and fading into the canthi, so the lid reads as a fold of
-        # the eye rather than a wire laid across it.
-        lash = mix(palette.outline, palette.sclera_lo, 0.10)
+        # -- the lit margin, and the seam it becomes when shut ---------- #
         cr.save()
         _ellipse_path(cr, cx, cy, max(0.5, rx - 0.5), max(0.5, ry - 0.5))
         cr.clip()
         if shut > 0.02:
-            # Nearly shut: one seam, bowed, with a soft band either side.
-            sag = ry * 0.055 * shut
-            cr.set_source_rgba(*palette.outline, 0.18 * shut)
-            cr.set_line_width(max(1.4, ry * 0.090))
+            sag = ry * 0.10 * shut
+            # A soft halo first, then the lens of light itself: the seam is
+            # thick in the middle and thins into both canthi, so it reads as
+            # two lids pressed together instead of a line across a ball.
+            self._fold_shade(cr, cx, rx, 0.40 * shut, palette.lid_edge)
+            cr.set_line_width(max(3.5, ry * 0.150))
             self._seam_path(cr, cx, cy, rx, sag)
             cr.stroke()
-            if shut > 0.45:
-                cr.set_source_rgba(*palette.sclera_hi, 0.36)
-                cr.set_line_width(1.0)
-                self._seam_path(cr, cx, cy + 1.5, rx, sag)
-                cr.stroke()
-            self._fold_shade(cr, cx, rx, 0.55 + 0.25 * shut, lash)
-            cr.set_line_width(max(1.1, ry * 0.026))
-            self._seam_path(cr, cx, cy, rx, sag)
+            self._fold_shade(cr, cx, rx, 0.30 * shut, palette.outline)
+            cr.set_line_width(max(1.5, ry * 0.055))
+            cr.new_sub_path()
+            cr.move_to(cx - rx, cy)
+            cr.curve_to(cx - rx * 0.5, cy - ry * 0.035 * shut,
+                        cx + rx * 0.5, cy - ry * 0.035 * shut,
+                        cx + rx, cy)
             cr.stroke()
-            if fine and shut > 0.35:
+            self._seam_crescent(cr, cx, cy, rx, ry, sag, shut)
+            if fine and shut > 0.4:
                 # The fold above a closed eye, so it is not a blank egg.
-                self._fold_shade(cr, cx, rx, 0.18 * shut)
-                cr.set_line_width(max(2.0, ry * 0.10))
+                self._fold_shade(cr, cx, rx, 0.16 * shut, palette.lid_hi)
+                cr.set_line_width(max(2.0, ry * 0.090))
                 cr.set_line_cap(cairo.LINE_CAP_ROUND)
                 cr.new_sub_path()
-                cr.move_to(cx - rx * 0.92, cy - ry * 0.26)
-                cr.curve_to(cx - rx * 0.42, cy - ry * 0.42,
-                            cx + rx * 0.42, cy - ry * 0.42,
-                            cx + rx * 0.92, cy - ry * 0.26)
+                cr.move_to(cx - rx * 0.88, cy - ry * 0.30)
+                cr.curve_to(cx - rx * 0.42, cy - ry * 0.44,
+                            cx + rx * 0.42, cy - ry * 0.44,
+                            cx + rx * 0.88, cy - ry * 0.30)
                 cr.stroke()
                 cr.set_line_cap(cairo.LINE_CAP_BUTT)
         else:
-            cr.set_line_width(max(1.2, ry * 0.026))
-            self._fold_shade(cr, cx, rx, 0.52, lash)
+            # The lash: the lid's own edge, dark against the eyeball. A hair
+            # of light sits just above it, on the lid's lower lip.
+            self._fold_shade(cr, cx, rx, 0.94,
+                             mix(palette.lid_lo, palette.outline, 0.45))
+            cr.set_line_width(max(1.4, ry * 0.050))
             cr.new_sub_path()
             cr.move_to(cx - rx, cy)
             self._lid_arc(cr, cx, cy, rx, upper_r, math.pi, math.tau)
             cr.stroke()
 
-            cr.set_line_width(max(1.1, ry * 0.018))
-            self._fold_shade(cr, cx, rx, 0.26, lash)
-            cr.new_sub_path()
-            cr.move_to(cx + rx, cy)
-            self._lid_arc(cr, cx, cy, rx, lower_r, 0.0, math.pi)
-            cr.stroke()
-
+            if not rest_only and lower_r < ry - 0.5:
+                self._fold_shade(cr, cx, rx, 0.60,
+                                 mix(palette.lid_lo, palette.outline, 0.40))
+                cr.set_line_width(max(1.0, ry * 0.024))
+                cr.new_sub_path()
+                cr.move_to(cx + rx, cy)
+                self._lid_arc(cr, cx, cy, rx, lower_r, 0.0, math.pi)
+                cr.stroke()
         cr.restore()
 
     def _iris_detail(self, iris_r: float) -> bool:
@@ -523,11 +581,10 @@ class RenderMixin:
 
         # The iris is a sphere too: light from the upper left, shadow on the
         # lower right, which is what keeps it from reading as a flat disc.
-        volume = cairo.LinearGradient(cx - iris_r, cy - iris_r,
-                                      cx + iris_r, cy + iris_r)
+        volume = cairo.LinearGradient(cx, cy + iris_r, cx, cy - iris_r)
         volume.add_color_stop_rgba(0.0, *palette.outline, 0.0)
-        volume.add_color_stop_rgba(0.48, *palette.outline, 0.0)
-        volume.add_color_stop_rgba(1.0, *palette.outline, 0.10)
+        volume.add_color_stop_rgba(0.55, *palette.outline, 0.0)
+        volume.add_color_stop_rgba(1.0, *palette.outline, 0.06)
         cr.set_source(volume)
         cr.paint()
         cr.set_source_rgba(*palette.iris_rim, 0.05)
@@ -621,8 +678,9 @@ class RenderMixin:
         cr.translate(cx - iris_r * 0.30, cy - iris_r * 0.36)
         cr.rotate(-0.42)
         glow = cairo.RadialGradient(0.0, 0.0, 0.0, 0.0, 0.0, iris_r * 0.32)
-        glow.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.92)
-        glow.add_color_stop_rgba(0.55, 1.0, 1.0, 1.0, 0.55)
+        glow.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 1.0)
+        glow.add_color_stop_rgba(0.58, 1.0, 1.0, 1.0, 0.96)
+        glow.add_color_stop_rgba(0.78, 1.0, 1.0, 1.0, 0.50)
         glow.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0)
         cr.set_source(glow)
         _ellipse_path(cr, 0.0, 0.0, iris_r * 0.19, iris_r * 0.26)
@@ -632,7 +690,8 @@ class RenderMixin:
         second = cairo.RadialGradient(cx + iris_r * 0.27, cy + iris_r * 0.25,
                                       0.0, cx + iris_r * 0.27,
                                       cy + iris_r * 0.25, iris_r * 0.11)
-        second.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.26)
+        second.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.34)
+        second.add_color_stop_rgba(0.55, 1.0, 1.0, 1.0, 0.20)
         second.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0)
         cr.set_source(second)
         cr.arc(cx + iris_r * 0.27, cy + iris_r * 0.25,

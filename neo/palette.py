@@ -59,6 +59,10 @@ class Palette:
     sclera_lo: tuple
     outline: tuple
     pupil: tuple
+    lid_hi: tuple
+    lid_lo: tuple
+    lid_edge: tuple
+    seam: tuple
 
 
 def _omarchy_colors() -> dict | None:
@@ -160,6 +164,12 @@ def build_palette(config: Config) -> Palette:
         base = (parse_hex(config.accent), *base[1:])
     accent, sclera_hi, sclera_lo, outline = base
     iris_base, iris_hi, iris_lo, iris_rim = iris_material(accent)
+    # The lids are made of the eye's own material, not of skin or sclera: a
+    # dark dome that shades the eyeball, a lit crown, and a bright margin.
+    lid_lo = shade(mix(iris_base, outline, 0.55), 0.50)
+    lid_hi = mix(lid_lo, mix(iris_base, sclera_hi, 0.45), 0.55)
+    lid_edge = mix(iris_hi, (1.0, 1.0, 1.0), 0.35)
+    seam = mix(lid_edge, (1.0, 1.0, 1.0), 0.55)
     return Palette(
         name=name,
         accent=accent,
@@ -171,4 +181,8 @@ def build_palette(config: Config) -> Palette:
         sclera_lo=sclera_lo,
         outline=outline,
         pupil=shade(outline, 0.6),
+        lid_hi=lid_hi,
+        lid_lo=lid_lo,
+        lid_edge=lid_edge,
+        seam=seam,
     )

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 GEOMETRY_PAD = 0.05     # free space at each side, fraction of the width
 GEOMETRY_VPAD = 0.06    # free space above and below, fraction of the height
-IRIS_FRACTION = 0.56    # iris radius / eye half-height
+IRIS_FRACTION = 0.70    # iris radius / eye half-height
 GAZE_MARGIN = 0.08      # sclera kept clear at full deflection, of eye height
 
 
@@ -28,8 +28,8 @@ class EyeShape:
                 self.cx + self.rx, self.cy + self.ry)
 
 
-def eye_shapes(width: float, height: float, *, eye_ratio: float = 1.28,
-               spread: float = 0.08, max_eye: float = 0.0
+def eye_shapes(width: float, height: float, *, eye_ratio: float = 1.06,
+               spread: float = 0.05, max_eye: float = 0.0
                ) -> tuple[EyeShape, EyeShape]:
     """Lay out a pair of eyes for a surface of this size.
 

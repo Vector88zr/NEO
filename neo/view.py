@@ -62,6 +62,8 @@ class EyesView(RenderMixin):
         self._cache_key: tuple | None = None
         self._backdrop: cairo.ImageSurface | None = None
         self._backdrop_box = (0, 0, 1, 1)
+        self._lid_rest: cairo.ImageSurface | None = None
+        self._lid_box = (0, 0, 1, 1)
         self._iris_open: cairo.ImageSurface | None = None
         self._iris_bare: cairo.ImageSurface | None = None
         self._iris_size = 0.0
