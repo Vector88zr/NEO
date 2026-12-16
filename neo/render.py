@@ -12,6 +12,7 @@ from .colour import mix, shade
 from .draw import _ellipse_path
 from .expression import Lid
 from .geometry import EyeShape, iris_radius
+from .scene import paint_scene
 from .gtk import Gtk
 from .util import _smoothstep
 
@@ -43,6 +44,12 @@ class RenderMixin:
         cr.set_operator(cairo.OPERATOR_CLEAR)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
+        if getattr(self.config, "mode", "overlay") == "window":
+            # The stage is opaque and cached; the eyes composite on top.
+            self._ensure_cache()
+            if self._scene is not None:
+                cr.set_source_surface(self._scene, 0.0, 0.0)
+                cr.paint()
         if self.origin != (0.0, 0.0):
             cr.translate(-self.origin[0], -self.origin[1])
         expression = self.expression()
@@ -121,9 +128,10 @@ class RenderMixin:
 
     def _ensure_cache(self) -> None:
         config = self.config
+        mode = getattr(config, "mode", "overlay")
         key = (self.width, self.height, self.origin, self.palette, config.shadow,
                config.eye_ratio, config.spread, config.max_eye, config.pupil,
-               getattr(config, "mode", "overlay"))
+               mode, getattr(config, "backdrop", "glow"))
         if key == self._cache_key:
             return
         self._cache_key = key
@@ -157,6 +165,21 @@ class RenderMixin:
         self._iris_size = float(int(math.ceil(iris_r * 2.0 + 4.0)))
         self._iris_open = self._build_iris(iris_r, int(self._iris_size))
         self._iris_bare = None
+        if mode == "window":
+            self._scene = self._build_scene(shapes)
+        else:
+            self._scene = None
+
+    def _build_scene(self, shapes) -> cairo.ImageSurface:
+        """The window stage: full-window, opaque and static (R3)."""
+        width = max(1, int(round(self.width)))
+        height = max(1, int(round(self.height)))
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+        cr = cairo.Context(surface)
+        paint_scene(cr, width, height, self.palette, shapes,
+                    getattr(self.config, "backdrop", "glow"))
+        surface.flush()
+        return surface
 
     def _build_backdrop(self, shapes) -> cairo.ImageSurface:
         x0, y0, width, height = self._backdrop_box

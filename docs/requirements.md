@@ -323,10 +323,22 @@ Decisions taken with the user before R1:
   package (`neo_eyes.py` stays the entry point); a professional project
   layout, done in `2b4cbe7`.
 
+R3 details: mode `window` is a normal GTK window (titled `neo-eyes`, resizable,
+with the default input region — `click_through` and `interactive` belong to
+the layer-surface modes). `F11` toggles fullscreen, `Escape` or a double click
+leaves it, and `Super+F` works through the compositor. The pair is capped at
+44 % of the window height. `backdrop = "glow"` paints an opaque, deterministic
+stage derived from the iris and outline colours (pool of light behind the
+pair, faint bottom mist, vignette, 26 dust motes and soft bokeh kept out of
+the eyes); `backdrop = "black"` keeps the stage pure black but keeps the dust.
+The stage is one cached surface per window size and palette; a frame is one
+stage blit plus the cached eyes. In window mode `WindowTracker` falls back to
+`hyprctl clients` to find the window's own rectangle for gaze direction.
+
 | Step | Contents | State |
 |------|----------|-------|
 | R1 — geometry | rounder eyes, closer pair, larger iris and pupil, gaze reach recomputed | ✓ |
 | R2 — material | coloured lid dome with lit crown and dark lash, bright tapered seam when shut, crisper glints, mint sclera bounce | ✓ |
-| R3 — window + environment | normal resizable window, F11/Super+F fullscreen, atmospheric background baked into the cache, sparse particles | next |
+| R3 — window + environment | normal resizable window, F11/Super+F fullscreen, atmospheric background baked into the cache, sparse particles | ✓ |
 | R4 — life | breathing pupil, occasional glances, glow pulse driven by the existing ticks | |
 | R5 — docs, perf, sheets | contact sheets regenerated, measurements restated, README/docs | |

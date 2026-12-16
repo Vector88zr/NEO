@@ -36,6 +36,9 @@ blink = true
 wander = false
 shadow = true
 
+# Window mode backdrop: "glow" (iris-derived emerald stage) or "black".
+backdrop = "glow"
+
 # Fall drowsy after this many seconds without pointer movement (0 = never).
 sleep_after = 60
 

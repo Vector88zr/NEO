@@ -83,7 +83,7 @@ class WindowTracker:
             )
             data = json.loads(result.stdout)
         except (OSError, ValueError, subprocess.SubprocessError):
-            return
+            data = {}
         for monitor in data.values():
             for items in monitor.get("levels", {}).values():
                 for item in items:
@@ -93,3 +93,19 @@ class WindowTracker:
                             float(item["w"]), float(item["h"]),
                         )
                         return
+        # Window mode is a normal client, which `layers` never lists: fall
+        # back to the client list, matched by title.
+        try:
+            result = subprocess.run(
+                [self._hyprctl, "clients", "-j"],
+                capture_output=True, text=True, timeout=1.0,
+            )
+            clients = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return
+        for client in clients:
+            if client.get("title") == self.namespace:
+                x, y = client.get("at", [0, 0])
+                w, h = client.get("size", [0, 0])
+                self.rect = (float(x), float(y), float(w), float(h))
+                return

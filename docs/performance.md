@@ -156,3 +156,25 @@ The extra resting lid blit is within noise at the overlay size; the larger
 iris sprite and the lid dome are still well under the old M4 cairo cost
 (the lid pass was simplified). End-to-end CPU numbers in `perf.py` remain the
 authority; this note only confirms R1–R2 did not add per-frame work.
+
+## R3 note (2026-12-16): window mode stage
+
+The window stage (`neo/scene.py`) is deterministic and painted once into a
+cached opaque surface per window size and palette; a frame blits that cached
+surface and then the cached eyes. Headless cairo benchmark of `EyesView.draw`
+(200 frames, midnight theme, no GTK):
+
+| Size | Mode | Rest | Blink |
+|------|------|------|-------|
+| 640×400 | overlay (transparent) | 0.69 ms | 3.12 ms |
+| 640×400 | window · glow | 0.65 ms | 2.23 ms |
+| 640×400 | window · black | 0.65 ms | 2.24 ms |
+| 1280×720 | overlay (transparent) | 1.86 ms | 8.30 ms |
+| 1280×720 | window · glow | 1.66 ms | 5.02 ms |
+| 1280×720 | window · black | 1.68 ms | 4.98 ms |
+
+The full-window stage blit costs no more than clearing the same transparent
+surface, and window mode is actually cheaper on blink frames because the
+layer-surface path draws moving lids over the whole eye without an opaque
+stage. `--selfcheck` verifies the stage is opaque, dark, deterministic and
+covers the window, and that the eye shell is not stretched to the window.

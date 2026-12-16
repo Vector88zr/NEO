@@ -112,12 +112,23 @@ def selfcheck(stream=sys.stdout) -> int:
         except ValueError:
             pass
     check(_coerce("mode", "fullscreen") == "fullscreen"
-          and _coerce("mode", "OVERLAY") == "overlay",
+          and _coerce("mode", "OVERLAY") == "overlay"
+          and _coerce("mode", "window") == "window",
           "config: mode did not coerce")
+    check(_coerce("backdrop", "glow") == "glow"
+          and _coerce("backdrop", "BLACK") == "black",
+          "config: backdrop did not coerce")
+    try:
+        _coerce("backdrop", "stars")
+        check(False, "config: backdrop = 'stars' was accepted")
+    except ValueError:
+        pass
 
     # In fullscreen the eye height is capped at 28% of the surface (D3);
+    # in window mode it is capped at 44% to leave room for the stage (R3);
     # in overlay it is not capped unless max_eye says so.
     for mode, size, expected in (("fullscreen", (2560, 1440), 0.28 * 1440),
+                                 ("window", (640, 400), 0.44 * 400),
                                  ("overlay", (360, 170), 0.0)):
         config = Config(mode=mode)
         view = EyesView(config, build_palette(config), HyprCursor(),
@@ -351,6 +362,59 @@ def selfcheck(stream=sys.stdout) -> int:
     box = view._backdrop_box
     check(box[2] < 1000 and box[3] < 400,
           f"N7: the backdrop covers {box[2]}x{box[3]} of 1536x838")
+
+    # R3: the window stage is opaque, dark, deterministic and keeps the
+    # eyes clear; the black backdrop is genuinely black.
+    def window_render(size, backdrop):
+        config = Config(theme="mono", mode="window", backdrop=backdrop)
+        view = EyesView(config, build_palette(config), HyprCursor(),
+                        WindowTracker("neo-eyes"))
+        view.width, view.height = float(size[0]), float(size[1])
+        view.look = [(0.0, 0.0), (0.0, 0.0)]
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size[0], size[1])
+        view.draw(None, cairo.Context(surface), size[0], size[1])
+        surface.flush()
+        return view, surface
+
+    scene_view, glow_surface = window_render((640, 400), "glow")
+    _, black_surface = window_render((640, 400), "black")
+    _, glow_again = window_render((640, 400), "glow")
+    glow_bytes = bytes(glow_surface.get_data())
+    check(glow_bytes == bytes(glow_again.get_data()),
+          "R3: the window stage is not deterministic")
+    check(scene_view._scene is not None
+          and scene_view._scene.get_width() == 640
+          and scene_view._scene.get_height() == 400,
+          "R3: the stage cache does not cover the window")
+    check(scene_view._scene is not None and scene_view._backdrop_box[2] < 640,
+          "R3: the eye shell was stretched to the whole window")
+
+    def pixel(surface, x, y):
+        data = bytes(surface.get_data())
+        offset = y * surface.get_stride() + 4 * x
+        blue, green, red, alpha = data[offset:offset + 4]
+        return red / 255, green / 255, blue / 255, alpha / 255
+
+    def lum(rgb):
+        return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+
+    # Corners of the glow stage: opaque, dark, and still a little colour.
+    for size, surface in (((640, 400), glow_surface),):
+        for x, y in ((0, 0), (size[0] - 1, 0), (0, size[1] - 1),
+                     (size[0] - 1, size[1] - 1)):
+            red, green, blue, alpha = pixel(surface, x, y)
+            check(alpha > 0.99 and lum((red, green, blue)) < 0.10,
+                  f"R3: stage corner ({x},{y}) is not a dark opaque pixel")
+    # The black backdrop's corners are pure black and opaque.
+    for x, y in ((0, 0), (639, 0), (0, 399), (639, 399)):
+        red, green, blue, alpha = pixel(black_surface, x, y)
+        check(alpha > 0.99 and red + green + blue < 0.02,
+              f"R3: black backdrop corner ({x},{y}) is not black")
+    # The glow stage has a lit centre: brighter than the corners.
+    centre = pixel(glow_surface, 320, 20)
+    corner = pixel(glow_surface, 0, 0)
+    check(lum(centre) > lum(corner),
+          "R3: the glow stage has no lit centre")
 
     # The new keys bound their inputs.
     check(_coerce("sleep_after", "-5") == 0

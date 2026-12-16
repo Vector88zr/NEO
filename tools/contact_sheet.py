@@ -60,6 +60,18 @@ def picture(size, theme="midnight", **state):
     return paint(view, size)
 
 
+def scene_picture(size, theme="midnight", backdrop="glow", **state):
+    """Window mode with its stage: an opaque frame, 1:1."""
+    view = make(size, theme, mode="window", backdrop=backdrop)
+    view.openness_eyes = [state.get("openness", 1.0)] * 2
+    view.openness = view.openness_eyes[0]
+    view.lid = state.get("lid", 0.0)
+    view.squint_level = state.get("squint", 0.0)
+    view.pupil_scale = state.get("scale", 1.0)
+    view.look = [(0.0, 0.0), (0.0, 0.0)]
+    return paint(view, size)
+
+
 def label(cr, x, y, text, size=13.0, ink=INK):
     cr.save()
     cr.set_source_rgb(*ink)
@@ -134,6 +146,34 @@ def sheet_themes(path, themes=("midnight", "mono", "ember")):
     return path
 
 
+def sheet_scene(path):
+    """Window mode: the glow stage, the black stage and the lid states."""
+    size = (640, 400)
+    pad, head = 16, 34
+    tiles = [
+        ("window · glow · open", dict()),
+        ("window · glow · half", dict(openness=0.5)),
+        ("window · glow · shut", dict(openness=0.0)),
+        ("window · black · open", dict(backdrop="black")),
+    ]
+    cols = 2
+    rows = 2
+    width = cols * size[0] + (cols + 1) * pad
+    height = head + rows * (size[1] + 24) + pad
+    out, cr = blank(width, height)
+    label(cr, pad, 22, "neo-eyes · window mode · midnight", 14)
+    for index, (name, kwargs) in enumerate(tiles):
+        col, row = index % cols, index // cols
+        x = pad + col * (size[0] + pad)
+        y = head + row * (size[1] + 24)
+        surface = scene_picture(size, **kwargs)
+        cr.set_source_surface(surface, x, y)
+        cr.paint()
+        label(cr, x, y + size[1] + 16, name, 11)
+    out.write_to_png(str(path))
+    return path
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default=str(ROOT / "docs" / "screenshots"))
@@ -143,7 +183,8 @@ def main() -> int:
     for path in (sheet_sizes(out / "sizes.png"),
                  sheet_states(out / "states-360.png"),
                  sheet_states(out / "states-798.png", (798, 296)),
-                 sheet_themes(out / "themes.png")):
+                 sheet_themes(out / "themes.png"),
+                 sheet_scene(out / "scene.png")):
         print(path)
     return 0
 
