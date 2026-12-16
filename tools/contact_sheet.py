@@ -129,7 +129,7 @@ def sheet_states(path, size=(360, 170)):
     return path
 
 
-def sheet_themes(path, themes=("midnight", "mono", "ember")):
+def sheet_themes(path, themes=("midnight", "mono", "amber")):
     """The same fold in three palettes, at the overlay size."""
     size = (360, 170)
     pad, head = 16, 34

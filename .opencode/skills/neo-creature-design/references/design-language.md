@@ -62,6 +62,10 @@ not a medical eyeball.
 - `backdrop = "black"` is pure black with the same sparse dust.
 - Anything added to the stage (foliage silhouettes, fireflies, glow pulse)
   stays quiet, low-contrast and behind the creature; no panels or UI.
+- Placement: in overlay the pair can sit `top`, `center` or `bottom`, or be
+  pinned to any corner; `margin` is the inset from the edge, or from both
+  edges in a corner. A corner is a composition choice — check the pair does
+  not collide with a bar, dock or the pointer's usual home.
 
 ## Motion (R5, as landed)
 

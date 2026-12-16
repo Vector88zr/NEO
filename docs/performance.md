@@ -1,4 +1,4 @@
-# Performance notes (v0.3, M4; R1–R5 notes)
+# Performance notes (v0.3, M4; R1–R6 notes)
 
 Measured on 2026-12-14, Hyprland on a single 1536×864 logical output (HDMI-A-1,
 26 px bar), Python 3.13, GTK 4, `GSK_RENDERER=cairo`, 4-core CPU. "CPU" is the
@@ -265,3 +265,41 @@ measures the same, because the cost is the blit, not the gradients.
 The 78–80 MiB figure is lower than the 85–93 MiB recorded in the M4 table
 above; that earlier number included a GTK/PSS state this run did not, and the
 eye caches themselves grew by well under 2 MiB for the breath sprites.
+
+## R6 note (2026-12-16): the final restatement
+
+Everything above was measured as it landed. Re-measuring the finished pass a
+few hours later gave the same cairo costs, so the eye work has not drifted:
+
+| Surface | Rest | Breath | Bloom | Blink | Doze |
+|---------|------|--------|-------|-------|------|
+| 360×170 | 0.46 ms | 0.43 ms | 0.57 ms | 3.73 ms | 4.36 ms |
+| 798×296 | 0.79 ms | 0.79 ms | 1.18 ms | 6.91 ms | 8.02 ms |
+| 720×340 window | 0.24 ms | 0.24 ms | 0.41 ms | 3.89 ms | 4.59 ms |
+
+The GTK side had moved, though: `tools/frame_floor.py` (a minimal overlay that
+paints one ellipse) measured **3.8–4.0 ms/paint** at both 360×170 and 798×296,
+against the 2.5 ms and 3.0 ms recorded in the M4 note. So absolute CPU is not
+comparable across those two sessions — the frame counts are, and the paint
+floor is the yardstick. On the same evening, with the same configs as the R5
+table:
+
+| Case | Surface | CPU | Frames | Per frame | PSS |
+|------|---------|-----|--------|-----------|-----|
+| idle, default | 360×170 overlay | 2.9 % | 3.6 /s | 8.0 ms | 80 MiB |
+| idle, `--no-wander` | 360×170 overlay | 2.5 % | 3.0 /s | 8.3 ms | 80 MiB |
+| dozing | 360×170 overlay | 0.5 % | 0 | — | 80 MiB |
+| idle, fullscreen | 798×296 layer | 4.6 % | 3.6 /s | 12.7 ms | 83 MiB |
+| idle, window (tiled) | 749×814 | 2.6–3.4 % | 2.9–3.1 /s | 9–11 ms | 98 MiB |
+
+Read against the 3.8 ms floor, an overlay frame is about two floors: the eye
+work is 0.3–0.6 ms of it, the rest is GTK committing a transparent layer
+surface and the once-a-second pointer/tracker reads. A fullscreen frame is
+3.3 floors because it composites 4× the pixels. The 0.5 % while dozing is the
+10 Hz pointer poll plus GTK's idle, with no frames drawn at all — the same
+number the design asks for: a sleeping creature that asks nothing of the
+compositor.
+
+The dust and the baked stage cost nothing extra at rest (they are in the
+cache), and `reduced_motion` removes the breath and the bloom without touching
+blinks or glances, so the settled picture is still a still eye.
