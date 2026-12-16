@@ -125,10 +125,10 @@ def selfcheck(stream=sys.stdout) -> int:
         pass
 
     # In fullscreen the eye height is capped at 28% of the surface (D3);
-    # in window mode it is capped at 44% to leave room for the stage (R3);
+    # in window mode it is capped at 48% to leave room for the stage (R3);
     # in overlay it is not capped unless max_eye says so.
     for mode, size, expected in (("fullscreen", (2560, 1440), 0.28 * 1440),
-                                 ("window", (640, 400), 0.44 * 400),
+                                 ("window", (640, 400), 0.48 * 400),
                                  ("overlay", (360, 170), 0.0)):
         config = Config(mode=mode)
         view = EyesView(config, build_palette(config), HyprCursor(),
@@ -415,6 +415,56 @@ def selfcheck(stream=sys.stdout) -> int:
     corner = pixel(glow_surface, 0, 0)
     check(lum(centre) > lum(corner),
           "R3: the glow stage has no lit centre")
+
+    # R4: the creature pass. The iris fills the eye, the pupil fills the
+    # iris, the sclera is mint and the hood is emerald; a resting eye is lit
+    # from below. These are the proportions the look is tuned against.
+    config = Config(theme="midnight")
+    palette = build_palette(config)
+    view = rest_view()
+    left = view.shapes()[0]
+    iris = iris_radius(left.ry)
+    check(iris / left.ry >= 0.75,
+          f"R4: the iris only fills {iris / left.ry:.2f} of the eye")
+    check(0.54 <= config.pupil <= 0.68,
+          f"R4: the pupil scale {config.pupil:.2f} left the creature range")
+
+    # Material: a bright mint sclera, an emerald hood and a lit seam.
+    check(min(palette.sclera_hi) > 0.72
+          and palette.sclera_hi[1] >= palette.sclera_hi[0]
+          and palette.sclera_hi[1] >= palette.sclera_hi[2],
+          f"R4: the sclera is not bright mint: {palette.sclera_hi}")
+    check(palette.lid_lo[1] > palette.lid_lo[0]
+          and palette.lid_lo[1] > palette.lid_lo[2]
+          and lum(palette.lid_lo) < 0.38,
+          f"R4: the hood is not a dark emerald: {palette.lid_lo}")
+    check(lum(palette.seam) > lum(palette.lid_hi),
+          "R4: the shut seam is not the brightest part of the lid")
+    check(palette.iris_base[1] > 0.45
+          and palette.iris_base[1] > 2.0 * palette.iris_base[0],
+          f"R4: the iris is not a saturated emerald: {palette.iris_base}")
+
+    # An open eye: the pupil is big, and the lower iris catches the light.
+    view = rest_view()
+    open_surface = render(view)
+    width = pupil_run(open_surface, left.cx, left.cy)
+    check(width >= iris * 2.0 * 0.54,
+          f"R4: the pupil is {width} px in a {iris * 2.0:.0f} px iris")
+    upper = lum(pixel(open_surface, int(left.cx), int(left.cy - iris * 0.76))[:3])
+    lower = lum(pixel(open_surface, int(left.cx), int(left.cy + iris * 0.76))[:3])
+    check(lower > upper + 0.01,
+          f"R4: the lower iris is not the lit side ({upper:.2f} vs {lower:.2f})")
+    edge = lum(pixel(open_surface, int(left.cx), int(left.cy + left.ry * 0.90))[:3])
+    check(edge > 0.55,
+          f"R4: the resting eye shows no mint sclera ({edge:.2f})")
+
+    # A squint slopes the two lids inwards, mirrored, and never leaks.
+    view = rest_view()
+    view.squint_level = 1.0
+    squint_left, squint_right = view.lids()
+    check(abs(squint_left.tilt + squint_right.tilt) < 1e-6
+          and squint_left.tilt * squint_right.tilt < 0.0,
+          "R4: the squint tilt is not mirrored")
 
     # The new keys bound their inputs.
     check(_coerce("sleep_after", "-5") == 0

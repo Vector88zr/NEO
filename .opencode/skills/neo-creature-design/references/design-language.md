@@ -15,7 +15,7 @@ not a medical eyeball.
 | Pair spacing | close-set, `spread` 0.05 | reads as one face |
 | Iris | 82 % of eye height | fills the opening so only a thin mint sclera shows |
 | Pupil | 58–62 % of iris (default 60 %) | huge and glossy; breathing in R5 is ±2–3 % |
-| Resting upper lid | 11 % of eye height | a soft hood, lit on its crown |
+| Resting upper lid | none while open | a clean round opening; no hood or lash line |
 | Window stage eyes | 48 % of window height | room for glow, dust and ground |
 
 ## Palette roles
@@ -45,7 +45,8 @@ not a medical eyeball.
 
 ## Expressions (one pose, different weights)
 
-- **open**: friendly, wide, the iris glows and the catchlights are crisp.
+- **open**: friendly, wide, a clean round opening with no lid, the iris glows
+  and the catchlights are crisp.
 - **half**: a heavy soft lid, still a sliver of bright iris and a glint.
 - **doze**: upper lid drops ~75 %, lower lid follows to ~52 %, pupil shrinks
   to ~72 %, lid shadow soft.

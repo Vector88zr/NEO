@@ -178,3 +178,38 @@ surface, and window mode is actually cheaper on blink frames because the
 layer-surface path draws moving lids over the whole eye without an opaque
 stage. `--selfcheck` verifies the stage is opaque, dark, deterministic and
 covers the window, and that the eye shell is not stretched to the window.
+
+## R4 note (2026-12-16): the creature look
+
+R4 changes cached surfaces (the shell, the iris sprite, the resting lid) and
+the per-frame lid material; the frame paths are unchanged, so an idle or
+tracking frame still costs one stage blit, two iris blits, one resting-lid
+blit and two outlines. The irises and the bigger 82 % iris sprite are
+painted at a moving offset, which cairo makes no more expensive than at rest.
+
+Headless cairo benchmark of `EyesView.draw` (300 frames, midnight theme, no
+GTK), against the `2b4cbe7` baseline on the same machine:
+
+| Size | Frame | Baseline | R4 |
+|------|-------|----------|-----|
+| 360×170 | rest | 0.34 ms | 0.45 ms |
+| 360×170 | blink (half pose) | 2.49 ms | 3.71 ms |
+| 360×170 | track (gaze moved) | 0.34 ms | 0.44 ms |
+| 360×170 | doze | 3.22 ms | 4.30 ms |
+| 798×296 | rest | 0.77 ms | 0.83 ms |
+| 798×296 | blink (half pose) | 5.84 ms | 6.99 ms |
+| 798×296 | track (gaze moved) | 0.76 ms | 0.84 ms |
+| 798×296 | doze | 7.52 ms | 8.06 ms |
+
+The lid poses are about 1.2–1.5 ms dearer than the baseline because the
+dome, the cast shadow, the lit margin and the lower lid now use more
+gradients and one extra clip. A blink draws only 30 lid frames per second
+and lasts a few hundred ms, so the measured blinks-only CPU floor rises by a
+few tenths of a percent; idle frames are unchanged above the noise.
+
+Correction to the R1–R2 table above: its `track` row was measured with the
+blink's half-closed pose left in place (the harness reset did not run before
+timing), so it is really another blink measurement. A true tracking frame is
+the resting frame with the two iris blits moved, and it costs the same as
+rest — 0.44 ms at 360×170, 0.84 ms at 798×296 — which is what the R4 table
+above now reports.

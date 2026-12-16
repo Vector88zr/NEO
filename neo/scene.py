@@ -31,8 +31,8 @@ def paint_scene(cr: cairo.Context, width: float, height: float,
     glow = backdrop != "black"
 
     if glow:
-        base = mix(shade(palette.outline, 0.50),
-                   shade(palette.iris_base, 0.16), 0.45)
+        base = mix(shade(palette.outline, 0.40),
+                   shade(palette.iris_base, 0.12), 0.30)
     else:
         base = (0.0, 0.0, 0.0)
     cr.set_source_rgb(*base)
@@ -44,20 +44,33 @@ def paint_scene(cr: cairo.Context, width: float, height: float,
         lr, lg, lb = mix(palette.iris_base, palette.iris_lo, 0.35)
         halo = cairo.RadialGradient(
             cx, cy - height * 0.06, 0.0,
-            cx, cy - height * 0.06, span * 0.72,
+            cx, cy - height * 0.06, span * 0.45,
         )
-        halo.add_color_stop_rgba(0.00, lr, lg, lb, 0.34)
-        halo.add_color_stop_rgba(0.38, lr, lg, lb, 0.14)
-        halo.add_color_stop_rgba(0.72, lr, lg, lb, 0.04)
+        halo.add_color_stop_rgba(0.00, lr, lg, lb, 0.08)
+        halo.add_color_stop_rgba(0.38, lr, lg, lb, 0.035)
+        halo.add_color_stop_rgba(0.72, lr, lg, lb, 0.02)
         halo.add_color_stop_rgba(1.00, lr, lg, lb, 0.0)
         cr.set_source(halo)
         cr.paint()
+
+        # A tight halo of each eye's own light, so the pair sits in a glow
+        # rather than being pasted onto the stage (R4).
+        for shape in shapes:
+            radius = max(shape.rx, shape.ry) * 1.7
+            around = cairo.RadialGradient(
+                shape.cx, shape.cy, shape.ry * 0.55,
+                shape.cx, shape.cy, radius)
+            around.add_color_stop_rgba(0.0, *palette.iris_hi, 0.14)
+            around.add_color_stop_rgba(0.40, *palette.iris_hi, 0.06)
+            around.add_color_stop_rgba(1.0, *palette.iris_hi, 0.0)
+            cr.set_source(around)
+            cr.paint()
 
         # A faint band of ground mist near the bottom edge.
         mr, mg, mb = mix(palette.iris_base, palette.iris_hi, 0.25)
         mist = cairo.LinearGradient(0.0, height * 0.60, 0.0, height)
         mist.add_color_stop_rgba(0.00, mr, mg, mb, 0.0)
-        mist.add_color_stop_rgba(0.70, mr, mg, mb, 0.07)
+        mist.add_color_stop_rgba(0.70, mr, mg, mb, 0.045)
         mist.add_color_stop_rgba(1.00, mr, mg, mb, 0.015)
         cr.set_source(mist)
         cr.paint()

@@ -90,7 +90,7 @@ Three promises, in order of importance:
 | ID | Pri | Requirement |
 |----|-----|-------------|
 | D1 | P0 | The drawing scales to any size from 80×60 px to 3840×2160 px with no clipping, no sub-pixel shimmer, and no layout change in proportions. |
-| D2 | P0 | Separate tunables replace the hardcoded proportions: `eye_ratio` (rx/ry, default 1.06), `spread` (gap, default 0.05 of width), `pupil` (default 0.52 of iris), `max_eye` (px cap, default 0). |
+| D2 | P0 | Separate tunables replace the hardcoded proportions: `eye_ratio` (rx/ry, default 1.06), `spread` (gap, default 0.05 of width), `pupil` (default 0.60 of iris), `max_eye` (px cap, default 0). |
 | D3 | P0 | In `fullscreen`, the composition is centred and the eye pair is capped by `max_eye` (default: 28 % of the output height) so it reads as "a big pair of eyes", not as two blobs. |
 | D4 | P1 | Look tuning: gradient iris, specular highlight (fixed at ~10 o'clock), soft lid shadow, optional rim light. Highlights must not scale below 1.5 % of the eye width. |
 | D5 | P1 | Compositions: `pair` (default), `single` (one eye, centred), `grid` (2×2, for the "monitor with eyes" look). |
@@ -126,7 +126,7 @@ sphere behind real eyelids, without leaving the theme system.
 | ID | Pri | Requirement |
 |----|-----|-------------|
 | V1 | P0 | The eyeball reads as a sphere: a broad specular on the upper left, light falling away towards every edge rather than only the bottom, and a little iris colour bouncing into the lower lid. |
-| V2 | P0 | The iris carries the identity: it fills 70 % of the eye height and the pupil 52 % of the iris; a bright ring just outside the pupil, tapered radial fibres, a collarette, a few crypts, a thin limbal rim and two soft highlights. Below a 16 px iris radius the texture is dropped, so small eyes stay clean instead of noisy. |
+| V2 | P0 | The iris carries the identity: it fills 82 % of the eye height and the pupil 60 % of the iris; a bright ring just outside the pupil, tapered radial fibres, a collarette, a few crypts, a thin limbal rim and two soft highlights. Below a 16 px iris radius the texture is dropped, so small eyes stay clean instead of noisy. |
 | V3 | P0 | The emerald identity survives the theme system: an accent is always mixed *into* the emerald base rather than replacing it, so every palette still reads as NEO. |
 | V4 | P0 | Eyelids follow the eyeball. A margin is an arc of the eye's own ellipse, anchored at the canthi; the lid surface is a dome of the eye's own dark emerald, lit on its crown, resting a little over the top of the iris and finished with a dark lash line — no skin, no face, no eyebrows. |
 | V5 | P0 | A blink is a mask, never a squash: the iris stays round, both margins reach the midline together, and a shut eye shows no iris or pupil at all. |
@@ -301,11 +301,11 @@ Still open for v0.2: D4 (partial: no idle drift easing), D5, E4, A7, C5–C6.
   and `ctl status` for the live counters; results and method are recorded in
   [performance.md](performance.md).
 
-## 12. The creature pass (R1–R5)
+## 12. The creature pass (R1–R6)
 
 The v0.4 brief turns the pair from realistic eyes into a cute, living digital
 creature: near-circular eyes, large vibrant emerald irises, soft coloured
-lids, an atmospheric background, delivered in five reviewable steps.
+lids, an atmospheric background, delivered in six reviewable steps.
 
 Decisions taken with the user before R1:
 
@@ -314,8 +314,10 @@ Decisions taken with the user before R1:
   themselves (F11 / Super+F). The window background may derive from the iris
   colour or be pure black. (This replaces the v0.2 "fullscreen is a cut layer
   surface" behaviour in R3.)
-- **Q7 — proportions.** `eye_ratio` 1.06 with a large pupil (`pupil` 0.52);
-  the iris fills 70 % of the eye height while keeping the 8 % gaze margin.
+- **Q7 — proportions.** `eye_ratio` 1.06 with a large pupil. R1 set
+  `pupil` 0.52, a 70 % iris and an 8 % gaze margin; the R4 look review
+  enlarged the iris to 82 % of the eye height, the pupil to 0.60 and the gaze
+  margin to 5 % so the ring around the pupil stays wide enough to read.
 - **Q8 — lids.** Lids are coloured, not skin-toned, with a bright closed seam.
   The v0.3 "no skin colour" rule is retired; lids are still a mask anchored at
   the canthi and never a squash.
@@ -327,7 +329,7 @@ R3 details: mode `window` is a normal GTK window (titled `neo-eyes`, resizable,
 with the default input region — `click_through` and `interactive` belong to
 the layer-surface modes). `F11` toggles fullscreen, `Escape` or a double click
 leaves it, and `Super+F` works through the compositor. The pair is capped at
-44 % of the window height. `backdrop = "glow"` paints an opaque, deterministic
+48 % of the window height. `backdrop = "glow"` paints an opaque, deterministic
 stage derived from the iris and outline colours (pool of light behind the
 pair, faint bottom mist, vignette, 26 dust motes and soft bokeh kept out of
 the eyes); `backdrop = "black"` keeps the stage pure black but keeps the dust.
@@ -340,5 +342,25 @@ stage blit plus the cached eyes. In window mode `WindowTracker` falls back to
 | R1 — geometry | rounder eyes, closer pair, larger iris and pupil, gaze reach recomputed | ✓ |
 | R2 — material | coloured lid dome with lit crown and dark lash, bright tapered seam when shut, crisper glints, mint sclera bounce | ✓ |
 | R3 — window + environment | normal resizable window, F11/Super+F fullscreen, atmospheric background baked into the cache, sparse particles | ✓ |
-| R4 — life | breathing pupil, occasional glances, glow pulse driven by the existing ticks | |
-| R5 — docs, perf, sheets | contact sheets regenerated, measurements restated, README/docs | |
+| R4 — creature look | storybook material and states (Pass A): 82 % emerald iris, 60 % near-black pupil, mint sclera, deep forest-teal outline, emerald hood with lit crown and mint rim, glowing shut seam, no hood while open, mirrored squint | ✓ |
+| R5 — life | breathing pupil, occasional glances, stage glow pulse driven by the existing ticks (Pass B) | |
+| R6 — docs, perf, sheets | contact sheets regenerated, measurements restated, README/docs | |
+
+R4 details (Pass A, after studying the user's reference sheet): the sclera is
+a mint-cream derived from the iris rather than the theme's cold white; the
+outline is a deep forest-teal at low alpha (no outline at all in window mode,
+where the stage carries the edge); the iris body is one soft rise to a bright
+outer ring with a thin dark limbus, a lit collarette, fainter fibres, a lower
+bounce crescent and a crisp large catchlight plus a four-point sparkle; the
+pupil is near-black with a quiet floor reflection. While the eye is open
+there is no hood or lash line at all: the user chose a clean round opening,
+so `REST_UPPER` is 0 and the resting lid cache is skipped. The lower lid is
+nearly the sclera while the eye is half closed and becomes the same dome as
+the upper one once the lids meet;
+the shut seam sits below centre, bows like a smile, tapers inside the canthi
+and is followed by a soft bloom. A squint slopes both margins inwards
+(mirrored tilt, ±0.10 rad), and a doze drops the upper lid to 75 % with the
+lower following. `--selfcheck` now also asserts the creature proportions and
+material (iris ≥ 75 % of the eye, pupil in 0.54–0.68, mint sclera, dark
+emerald hood, seam brighter than the hood, a lit lower iris, a visible sclera
+ring and a mirrored squint).

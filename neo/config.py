@@ -39,7 +39,7 @@ size = "360x170"
 # fullscreen mode picks a limit on its own).
 eye_ratio = 1.06
 spread = 0.05
-pupil = 0.52
+pupil = 0.60
 max_eye = 0
 
 # Where the eyes sit: "top", "center" or "bottom".
@@ -96,7 +96,7 @@ class Config:
     size: str = "360x170"
     eye_ratio: float = 1.06
     spread: float = 0.05
-    pupil: float = 0.52
+    pupil: float = 0.60
     max_eye: int = 0
     position: str = "top"
     margin: int = 72
