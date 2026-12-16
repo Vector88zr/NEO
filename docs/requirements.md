@@ -291,8 +291,9 @@ Still open for v0.2: D4 (partial: no idle drift easing), D5, E4, A7, C5–C6.
 
 - Visual: `python3 tools/contact_sheet.py` renders every size and lid state
   at 1:1 into `docs/screenshots/` (size ramp, overlay states, fullscreen
-  states, three palettes) — the manual half of AC-5, and the sheet that has to
-  be reviewed before the look is called done.
+  states, three palettes, the window stage and the breath/bloom) — the manual
+  half of AC-5, and the sheet that has to be reviewed before the look is
+  called done.
 - Scripted: `python3 neo_eyes.py --selfcheck` renders nothing and checks the
   geometry grid, the linear scaling, and the config bounds; it exits non-zero
   on an overflow, a broken ratio, a missing gaze margin or a bad coercion.
@@ -343,7 +344,7 @@ stage blit plus the cached eyes. In window mode `WindowTracker` falls back to
 | R2 — material | coloured lid dome with lit crown and dark lash, bright tapered seam when shut, crisper glints, mint sclera bounce | ✓ |
 | R3 — window + environment | normal resizable window, F11/Super+F fullscreen, atmospheric background baked into the cache, sparse particles | ✓ |
 | R4 — creature look | storybook material and states (Pass A): 82 % emerald iris, 60 % near-black pupil, mint sclera, deep forest-teal outline, emerald hood with lit crown and mint rim, glowing shut seam, no hood while open, mirrored squint | ✓ |
-| R5 — life | breathing pupil, occasional glances, stage glow pulse driven by the existing ticks (Pass B) | |
+| R5 — life | breathing pupil, occasional glances, a wake/click bloom; all driven by the existing ticks, drawn only when the picture changes (Pass B) | ✓ |
 | R6 — docs, perf, sheets | contact sheets regenerated, measurements restated, README/docs | |
 
 R4 details (Pass A, after studying the user's reference sheet): the sclera is
@@ -364,3 +365,19 @@ lower following. `--selfcheck` now also asserts the creature proportions and
 material (iris ≥ 75 % of the eye, pupil in 0.54–0.68, mint sclera, dark
 emerald hood, seam brighter than the hood, a lit lower iris, a visible sclera
 ring and a mirrored squint).
+
+R5 details (Pass B): a still, awake creature breathes — one slow swell of the
+pupil (5 % of its radius) every 8–15 s, quantised into 16 drawn steps so a
+breath costs a handful of frames instead of a second of 30 Hz animation, and
+served from a small cache of iris sprites so even a breath frame is a blit.
+While the pointer is still it glances: a saccade to a random point within
+`gaze_reach`, a short hold, then back to centre, about every four seconds
+(`wander = true` is now the default). Waking from a doze, or being clicked,
+lights a bloom — the iris body brightens towards its own light while the
+limbus stays dark, and a mint ring rises inside the eye's rim — which holds
+for a fifth of a second and settles over about 1.5 s; it is a cached surface,
+so a glowing frame is one extra paint. `reduced_motion` holds the breath and
+the bloom. Only steps in the breath or the bloom request a frame, and
+`--selfcheck` asserts the pupil range across a breath, its pacing, the bloom's
+rise and exact settle, the glance's reach and return, and that no life frame
+paints outside the eye.

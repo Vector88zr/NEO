@@ -21,6 +21,7 @@ class RenderMixin:
     """The painting half of EyesView: sprite caches, masks and lids."""
 
     IRIS_DETAIL_MIN = 16.0   # px of iris radius below which texture is noise
+    BREATH_STEPS = 8         # cached irises across one breath (R5)
     REST_UPPER = 0.00        # no hood while the eye is open: a clean circle
     REST_LOWER = 0.0         # lower lid rests on the bottom rim
 
@@ -75,19 +76,28 @@ class RenderMixin:
         cx = shape.cx + look_x
         cy = shape.cy + look_y
         half = self._iris_size / 2.0
-        bare = self.pupil_scale < 0.995
-        if bare and self._iris_bare is None:
+        if self.pupil_scale < 0.995:
             # The dozing pupil is drawn per frame, so it needs a sprite with
             # iris material where the pupil sits.
-            self._iris_bare = self._build_iris(
-                self._iris_radius, int(self._iris_size), with_pupil=False)
-        sprite = self._iris_bare if bare else self._iris_open
-        cr.set_source_surface(sprite, cx - half, cy - half)
-        cr.paint()
-        if bare:
+            if self._iris_bare is None:
+                self._iris_bare = self._build_iris(
+                    self._iris_radius, int(self._iris_size), with_pupil=False)
+            cr.set_source_surface(self._iris_bare, cx - half, cy - half)
+            cr.paint()
             self._paint_pupil(cr, cx, cy, self._iris_radius,
                               self.config.pupil * self.pupil_scale)
             self._paint_glints(cr, cx, cy, self._iris_radius)
+            return
+        # A breathing pupil is one of a handful of cached sprites, so a breath
+        # costs a blit rather than a per-frame pupil painting (R5).
+        step = self._breath_step(self.expression().pupil) if self.breath else 0
+        cr.set_source_surface(self._iris_at(step), cx - half, cy - half)
+        cr.paint()
+        if self.glow > 0.004:
+            # The bloom lights the iris itself, not just its rim, which is
+            # what makes it read as the eye brightening (R5).
+            cr.set_source_surface(self._lit_iris(step), cx - half, cy - half)
+            cr.paint_with_alpha(min(1.0, self.glow))
 
     def _draw_cached(self, cr: cairo.Context, shapes,
                      lids: tuple[Lid, Lid] | None = None) -> None:
@@ -128,6 +138,12 @@ class RenderMixin:
                 cr.restore()
                 if not lid.idle:
                     self._paint_lids(cr, shape, lid)
+        # The bloom rides on top of the finished eye: a short flash when the
+        # creature wakes or is clicked, and a fainter one on each breath.
+        bloom = max(self.glow, self.breath * self.BREATH_BLOOM)
+        if bloom > 0.004 and self._glow is not None:
+            cr.set_source_surface(self._glow, *self._backdrop_box[:2])
+            cr.paint_with_alpha(min(1.0, bloom))
         for shape in shapes:
             self._stroke_outline(cr, shape)
 
@@ -173,6 +189,9 @@ class RenderMixin:
         self._iris_size = float(int(math.ceil(iris_r * 2.0 + 4.0)))
         self._iris_open = self._build_iris(iris_r, int(self._iris_size))
         self._iris_bare = None
+        self._iris_breath = {}
+        self._iris_lit = {}
+        self._glow = self._build_glow(shapes)
         if mode == "window":
             self._scene = self._build_scene(shapes)
         else:
@@ -186,6 +205,38 @@ class RenderMixin:
         cr = cairo.Context(surface)
         paint_scene(cr, width, height, self.palette, shapes,
                     getattr(self.config, "backdrop", "glow"))
+        surface.flush()
+        return surface
+
+    def _build_glow(self, shapes) -> cairo.ImageSurface:
+        """The bloom the creature gives off when it wakes or is clicked (R5).
+
+        It lives inside the eye's own outline, so overlay and fullscreen can
+        paint it without touching the desktop (S2), and it is cached: a frame
+        only varies its alpha, which makes the bloom one extra paint.
+        """
+        x0, y0, width, height = self._backdrop_box
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+        cr = cairo.Context(surface)
+        cr.set_operator(cairo.OPERATOR_CLEAR)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        cr.translate(-x0, -y0)
+        light = mix(self.palette.iris_rim, (1.0, 1.0, 1.0), 0.30)
+        for shape in shapes:
+            reach = max(shape.rx, shape.ry)
+            cr.save()
+            _ellipse_path(cr, shape.cx, shape.cy, shape.rx, shape.ry)
+            cr.clip()
+            bloom = cairo.RadialGradient(shape.cx, shape.cy, reach * 0.45,
+                                          shape.cx, shape.cy, reach * 1.02)
+            bloom.add_color_stop_rgba(0.00, *light, 0.00)
+            bloom.add_color_stop_rgba(0.60, *light, 0.10)
+            bloom.add_color_stop_rgba(0.88, *light, 0.24)
+            bloom.add_color_stop_rgba(1.00, *light, 0.00)
+            cr.set_source(bloom)
+            cr.paint()
+            cr.restore()
         surface.flush()
         return surface
 
@@ -621,12 +672,48 @@ class RenderMixin:
         cr.restore()
         cr.restore()
 
+    def _breath_step(self, pupil: float) -> int:
+        """Quantise a breathing pupil to one of the cached sprites."""
+        base = self.config.pupil
+        span = max(1e-6, base * self.BREATH_DEPTH)
+        step = int(round((pupil - base) / span * self.BREATH_STEPS))
+        return min(max(step, 0), self.BREATH_STEPS)
+
+    def _breath_ratio(self, step: int) -> float:
+        span = self.config.pupil * self.BREATH_DEPTH
+        return self.config.pupil + span * (step / self.BREATH_STEPS)
+
+    def _iris_at(self, step: int) -> cairo.ImageSurface:
+        """The iris with the breath's pupil; step 0 is the resting sprite."""
+        if step == 0:
+            return self._iris_open
+        sprite = self._iris_breath.get(step)
+        if sprite is None:
+            sprite = self._build_iris(self._iris_radius,
+                                      int(self._iris_size),
+                                      pupil=self._breath_ratio(step))
+            self._iris_breath[step] = sprite
+        return sprite
+
+    def _lit_iris(self, step: int) -> cairo.ImageSurface:
+        """The same iris with its body lit, blended in by the glow's alpha."""
+        sprite = self._iris_lit.get(step)
+        if sprite is None:
+            sprite = self._build_iris(self._iris_radius,
+                                      int(self._iris_size),
+                                      pupil=self._breath_ratio(step),
+                                      brighten=1.0)
+            self._iris_lit[step] = sprite
+        return sprite
+
     def _iris_detail(self, iris_r: float) -> bool:
         """Keep tiny eyes clean: fibres and crypts are noise under ~16 px."""
         return iris_r >= self.IRIS_DETAIL_MIN
 
     def _build_iris(self, iris_r: float, size: int,
-                    with_pupil: bool = True) -> cairo.ImageSurface:
+                    with_pupil: bool = True,
+                    pupil: float | None = None,
+                    brighten: float = 0.0) -> cairo.ImageSurface:
         palette = self.palette
         surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
         cr = cairo.Context(surface)
@@ -638,12 +725,22 @@ class RenderMixin:
         #    around the pupil, not a flat green disc.
         body = cairo.RadialGradient(cx - iris_r * 0.18, cy - iris_r * 0.22,
                                     iris_r * 0.04, cx, cy, iris_r * 1.01)
-        body.add_color_stop_rgb(0.00, *palette.iris_base)
-        body.add_color_stop_rgb(0.50, *palette.iris_base)
-        body.add_color_stop_rgb(0.68, *mix(palette.iris_base,
-                                          palette.iris_hi, 0.30))
-        body.add_color_stop_rgb(0.84, *mix(palette.iris_base,
-                                          palette.iris_hi, 0.46))
+        # The bloom's lit iris lifts the body towards its own light while
+        # leaving the limbus dark, so the eye gains contrast instead of
+        # turning milky (R5).
+        def lit(colour):
+            # Toward the iris's own bright emerald, not toward white: the
+            # bloom should make the eye luminous, not pale (R5).
+            return mix(colour, palette.iris_hi, 0.70 * brighten)
+
+        body.add_color_stop_rgb(0.00, *lit(palette.iris_base))
+        body.add_color_stop_rgb(0.50, *lit(palette.iris_base))
+        body.add_color_stop_rgb(0.68, *lit(mix(palette.iris_base,
+                                               palette.iris_hi, 0.30)))
+        body.add_color_stop_rgb(0.84, *mix(lit(mix(palette.iris_base,
+                                                   palette.iris_hi, 0.46)),
+                                           palette.iris_rim,
+                                           0.30 * brighten))
         body.add_color_stop_rgb(0.95, *shade(palette.iris_base, 0.92))
         body.add_color_stop_rgb(1.00, *palette.iris_lo)
         cr.set_source(body)
@@ -693,7 +790,7 @@ class RenderMixin:
 
         # The lower iris catches the light that bounces off the lower lid:
         # a broad emerald crescent, the creature's warmest glow.
-        bounce_light = mix(palette.iris_base, palette.iris_hi, 0.50)
+        bounce_light = lit(mix(palette.iris_base, palette.iris_hi, 0.50))
         bounce = cairo.RadialGradient(cx, cy + iris_r * 0.62, iris_r * 0.05,
                                       cx, cy + iris_r * 0.55, iris_r * 0.98)
         bounce.add_color_stop_rgba(0.0, *bounce_light, 0.30)
@@ -714,7 +811,9 @@ class RenderMixin:
         cr.paint()
 
         if with_pupil:
-            self._paint_pupil(cr, cx, cy, iris_r, self.config.pupil)
+            self._paint_pupil(
+                cr, cx, cy, iris_r,
+                self.config.pupil if pupil is None else pupil)
 
         # The upper lid always shades the top of the iris a little.
         lid_shade = cairo.LinearGradient(cx, cy - iris_r, cx, cy - iris_r * 0.25)

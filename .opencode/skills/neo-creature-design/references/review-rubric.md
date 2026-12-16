@@ -9,6 +9,8 @@ Render and look at, at 1:1 and 2× zoom:
 2. `states-360.png` — the whole pair at overlay size, all five states.
 3. `scene-grid.png` — window mode, glow and black, open/half/shut/doze/squint
    (or the subset the pass touches).
+4. `life-grid.png` — window mode, rest, half and peak breath, the bloom at
+   0.45 and 1.0, and the bloom on black.
 
 For each, answer:
 
@@ -23,7 +25,9 @@ For each, answer:
 - **Small sizes**: at 80×60 / 110×64 the eye still reads cleanly, no texture
   noise, no clipped highlights.
 - **Stage**: dark, calm, sparse; the creature is the loudest thing.
-- **Motion** (when relevant): slow, organic, no ticking or jitter.
+- **Motion** (when relevant): slow, organic, no ticking or jitter; a breath
+  is visible but subtle, a bloom reads as the eye lighting up, a glance reads
+  as curiosity rather than restlessness.
 
 ## Scripted gates
 
@@ -36,9 +40,11 @@ python3 tools/contact_sheet.py --out docs/screenshots
 
 `--selfcheck` checks geometry, scaling, config coercion, blink return,
 no-iris-leak on a shut eye, no pixels outside the eye bounds, the window stage,
-the N7 fullscreen cache, and the R4 creature proportions and material (iris
+the N7 fullscreen cache, the R4 creature proportions and material (iris
 fill, pupil size, mint sclera, emerald hood, lit seam, lit lower iris, a
-visible sclera ring and the mirrored squint tilt).
+visible sclera ring and the mirrored squint tilt), and the R5 life (pupil
+range across a breath, breath pacing, the bloom's rise and exact settle, the
+glance's reach and return, reduced_motion, and no life frame outside the eye).
 
 Performance: for renderer changes, compare a headless cairo benchmark of
 `EyesView.draw` against the previous commit on a worktree (or record the

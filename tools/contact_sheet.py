@@ -68,6 +68,8 @@ def scene_picture(size, theme="midnight", backdrop="glow", **state):
     view.lid = state.get("lid", 0.0)
     view.squint_level = state.get("squint", 0.0)
     view.pupil_scale = state.get("scale", 1.0)
+    view.breath = state.get("breath", 0.0)
+    view.glow = state.get("glow", 0.0)
     view.look = [(0.0, 0.0), (0.0, 0.0)]
     return paint(view, size)
 
@@ -174,6 +176,30 @@ def sheet_scene(path):
     return path
 
 
+def sheet_life(path):
+    """Window mode: the breath and the wake bloom, 1:1 (R5)."""
+    size = (520, 320)
+    pad, head = 16, 34
+    tiles = [
+        ("rest", dict()),
+        ("breath · peak", dict(breath=1.0)),
+        ("bloom · wake", dict(glow=1.0)),
+        ("black · bloom", dict(backdrop="black", glow=1.0)),
+    ]
+    width = len(tiles) * size[0] + (len(tiles) + 1) * pad
+    height = head + size[1] + 30
+    out, cr = blank(width, height)
+    label(cr, pad, 22, "neo-eyes · life · midnight", 14)
+    for index, (name, kwargs) in enumerate(tiles):
+        x = pad + index * (size[0] + pad)
+        surface = scene_picture(size, **kwargs)
+        cr.set_source_surface(surface, x, head)
+        cr.paint()
+        label(cr, x, head + size[1] + 18, name, 11)
+    out.write_to_png(str(path))
+    return path
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default=str(ROOT / "docs" / "screenshots"))
@@ -184,7 +210,8 @@ def main() -> int:
                  sheet_states(out / "states-360.png"),
                  sheet_states(out / "states-798.png", (798, 296)),
                  sheet_themes(out / "themes.png"),
-                 sheet_scene(out / "scene.png")):
+                 sheet_scene(out / "scene.png"),
+                 sheet_life(out / "life.png")):
         print(path)
     return 0
 
