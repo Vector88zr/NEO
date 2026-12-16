@@ -63,6 +63,7 @@ Three promises, in order of importance:
 | A6 | P1 | One way out of `fullscreen` must always work without a terminal: `Escape` when interactive, a double-click on an eye, and `neo_eyes.py ctl mode overlay`. |
 | A7 | P1 | `neo_eyes.py ctl fullscreen` / `ctl overlay` toggle the mode and write it back to the config. |
 | A8 | P2 | Per-monitor surfaces: `screen = "all"` renders an independent pair of eyes on every output. |
+| A9 | P1 | `overlay` can be placed at `top`, `center` or `bottom`, or pinned to any of the four corners (`top-left`, `top-right`, `bottom-left`, `bottom-right`). `margin` insets from the chosen edge, or from both edges in a corner, and `ctl position <name>` moves the pair live. |
 
 ### B. Gaze and attention
 

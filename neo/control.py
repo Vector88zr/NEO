@@ -19,7 +19,7 @@ HELP = """commands:
   spread <0-0.6>          gap between the eyes, fraction of the width
   pupil <0.2-0.9>         pupil radius / iris radius
   max_eye <px|none>       cap on the eye height (none = no limit)
-  position <top|center|bottom>
+  position <top|center|bottom|top-left|top-right|bottom-left|bottom-right>
   mode <overlay|fullscreen|window>  an edge pair, the output, or a real window
   fullscreen | overlay | window  shortcuts for mode
   backdrop <glow|black>   window mode stage (iris-derived glow, or black)
