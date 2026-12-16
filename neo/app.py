@@ -55,6 +55,7 @@ class App:
         self._theme_sig = omarchy_signature()
         self._fullscreen_monitor = None
         self._home_monitor = None
+        self._window_fullscreen = False
         self._fade_start: float | None = None
         self._input_key: tuple | None = None
         self._tick_source: int | None = None
@@ -99,9 +100,20 @@ class App:
         """Create the surface and its widgets; present() is the caller's job."""
         self.window = Gtk.Window()
         self.window.set_title(APP_NAME)
-        Gtk4LayerShell.init_for_window(self.window)
-        Gtk4LayerShell.set_namespace(self.window, "neo-eyes")
-        Gtk4LayerShell.set_layer(self.window, Gtk4LayerShell.Layer.OVERLAY)
+        window_mode = self.config.mode == "window"
+        if window_mode:
+            # A normal top-level app window: the compositor tiles, focuses and
+            # fullscreens it like any other window (F11 / Super+F).
+            self.window.add_css_class("scene")
+            self.window.set_resizable(True)
+            self.window.connect("close-request", self._on_close_request)
+            self.window.connect("notify::fullscreened",
+                                self._on_fullscreen_changed)
+            self._window_fullscreen = False
+        else:
+            Gtk4LayerShell.init_for_window(self.window)
+            Gtk4LayerShell.set_namespace(self.window, "neo-eyes")
+            Gtk4LayerShell.set_layer(self.window, Gtk4LayerShell.Layer.OVERLAY)
 
         self.area = Gtk.DrawingArea()
         self.area.set_draw_func(self.view.draw)
@@ -118,7 +130,10 @@ class App:
         self.area.add_controller(click_controller)
 
         provider = Gtk.CssProvider()
-        provider.load_from_data(b"window { background: transparent; }")
+        provider.load_from_data(
+            b"window { background: transparent; }"
+            b"window.scene { background: #000000; }"
+        )
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), provider,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
@@ -144,6 +159,12 @@ class App:
 
     def _apply_window_state(self) -> None:
         """Anchors, layer-shell zone, keyboard mode, size and monitor."""
+        if self.config.mode == "window":
+            self._fullscreen_monitor = None
+            self.view.clear_design()
+            self._apply_size()
+            self._input_key = None
+            return
         fullscreen = self.config.mode == "fullscreen"
         self._apply_placement()
         # Zone 0 puts a fullscreen surface inside the area the panels reserved,
@@ -180,7 +201,7 @@ class App:
         self._input_key = None
 
     def _apply_mode(self) -> None:
-        """Switch between overlay and fullscreen.
+        """Switch between overlay, fullscreen and the normal window.
 
         The keyboard mode of a layer surface cannot change after it is mapped,
         so a switch that changes it rebuilds the surface instead (A5/A6).
@@ -226,7 +247,31 @@ class App:
         self.quit()
         return False
 
+    def _on_close_request(self, *_args) -> bool:
+        self.quit()
+        return True
+
+    def _on_fullscreen_changed(self, window, _pspec) -> None:
+        if self.config.mode == "window":
+            self._window_fullscreen = bool(window.get_property("fullscreened"))
+
+    def _toggle_window_fullscreen(self) -> None:
+        if self.config.mode != "window":
+            return
+        if self._window_fullscreen:
+            self.window.unfullscreen()
+        else:
+            self.window.fullscreen()
+
     def _on_key(self, _controller, keyval, _keycode, _state) -> bool:
+        if self.config.mode == "window":
+            if keyval == Gdk.KEY_F11:
+                self._toggle_window_fullscreen()
+                return True
+            if keyval == Gdk.KEY_Escape and self._window_fullscreen:
+                self.window.unfullscreen()
+                return True
+            return False
         if keyval == Gdk.KEY_Escape and self.config.mode == "fullscreen":
             self._set("mode", "overlay")
             return True
@@ -236,8 +281,11 @@ class App:
         if gesture.get_current_button() != 1:
             return
         self.view.squint()
-        if self.config.mode == "fullscreen" and presses >= 2:
-            self._set("mode", "overlay")
+        if presses >= 2:
+            if self.config.mode == "window":
+                self._toggle_window_fullscreen()
+            elif self.config.mode == "fullscreen":
+                self._set("mode", "overlay")
 
     def _on_duration(self) -> bool:
         self.quit()
@@ -374,6 +422,11 @@ class App:
                 self._apply_window_state()
             elif config.click_through != old.click_through:
                 self._apply_input_region()
+        elif config.mode == "window":
+            if config.size != old.size:
+                self._apply_size()
+            if config.backdrop != old.backdrop:
+                self.area.queue_draw()
         else:
             if config.size != old.size:
                 self._apply_size()
@@ -398,9 +451,31 @@ class App:
         if self.config.mode == "fullscreen":
             return
         width, height = parse_size(self.config.size)
+        if self.config.mode == "window":
+            # A resizable window: the configured size is the starting size,
+            # not a minimum, so the user can drag it smaller.
+            self.area.set_size_request(120, 80)
+            self.window.set_size_request(120, 80)
+            self.window.set_default_size(width, height)
+            if self.window.get_visible():
+                self._resize_window(width, height)
+            GLib.idle_add(self._apply_input_region)
+            return
         self.area.set_size_request(width, height)
         self.window.set_default_size(width, height)
         GLib.idle_add(self._apply_input_region)
+
+    def _resize_window(self, width: int, height: int) -> None:
+        """Apply a new configured size to an already-mapped normal window."""
+        if self.window.get_width() == width and self.window.get_height() == height:
+            return
+        self.window.set_size_request(width, height)
+
+        def relax() -> bool:
+            self.window.set_size_request(120, 80)
+            return False
+
+        GLib.idle_add(relax)
 
     def _apply_input_region(self) -> None:
         """Empty by default: the eyes are click-through.
@@ -408,6 +483,11 @@ class App:
         In fullscreen with ``interactive`` on, only the eyes themselves take
         input, so a double click or Escape can leave the mode (A5/A6).
         """
+        if self.config.mode == "window":
+            # A normal window keeps the default full input region so it can be
+            # focused, moved and fullscreened; click_through is for the
+            # layer-surface modes.
+            return
         surface = self.window.get_surface()
         if surface is None:
             return
@@ -431,6 +511,8 @@ class App:
         surface.set_input_region(region)
 
     def _apply_placement(self) -> None:
+        if self.config.mode == "window":
+            return
         window = self.window
         edges = (
             Gtk4LayerShell.Edge.TOP, Gtk4LayerShell.Edge.BOTTOM,
@@ -456,7 +538,7 @@ class App:
 
     def _apply_monitor(self) -> None:
         name = self.config.monitor
-        if not name:
+        if not name or self.config.mode == "window":
             return
         display = Gdk.Display.get_default()
         monitors = display.get_monitors()
@@ -553,14 +635,14 @@ class App:
         if command == "reload":
             self.reload()
             return "reloaded"
-        if command in ("fullscreen", "overlay"):
+        if command in ("fullscreen", "overlay", "window"):
             self._set("mode", command)
             return f"mode = {command}"
 
         if command in ("theme", "accent", "size", "eye_ratio", "spread",
                        "pupil", "max_eye", "position", "margin",
                        "fps", "opacity", "blink", "wander", "shadow",
-                       "click_through", "mode", "interactive",
+                       "click_through", "mode", "backdrop", "interactive",
                        "reduced_motion", "sleep_after", "reactive",
                        "monitor"):
             if not arguments:
@@ -595,7 +677,10 @@ class App:
             f"theme     {self.palette.name}",
             f"size      {config.size}",
             f"mode      {config.mode} (interactive {'on' if config.interactive else 'off'}"
-            f", surface {self.window.get_width()}x{self.window.get_height()})",
+            f", surface {self.window.get_width()}x{self.window.get_height()})"
+            + (" [fullscreen]" if config.mode == "window" and self._window_fullscreen
+               else ""),
+            f"backdrop  {config.backdrop}",
             f"shape     eye_ratio {config.eye_ratio:g}  spread {config.spread:g}  "
             f"pupil {config.pupil:g}  max_eye {config.max_eye or 'none'}",
             f"position  {config.position} (margin {config.margin})",

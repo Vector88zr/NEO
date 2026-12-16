@@ -20,8 +20,9 @@ HELP = """commands:
   pupil <0.2-0.9>         pupil radius / iris radius
   max_eye <px|none>       cap on the eye height (none = no limit)
   position <top|center|bottom>
-  mode <overlay|fullscreen>  small pair on an edge, or the whole output
-  fullscreen | overlay    shortcuts for mode
+  mode <overlay|fullscreen|window>  an edge pair, the output, or a real window
+  fullscreen | overlay | window  shortcuts for mode
+  backdrop <glow|black>   window mode stage (iris-derived glow, or black)
   interactive <on|off>    in fullscreen, accept clicks on the eyes
   reduced_motion <on|off> no fade when the mode changes
   margin <px>             distance from the top/bottom edge

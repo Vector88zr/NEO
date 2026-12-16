@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import APP_NAME, VERSION
 from .app import App
-from .config import (CONFIG_TEMPLATE, MODES, POSITIONS, _coerce,
+from .config import (BACKDROPS, CONFIG_TEMPLATE, MODES, POSITIONS, _coerce,
                      apply_overrides, load_config)
 from .control import run_ctl
 from .palette import BUILTIN_THEMES, THEME_NAMES, _omarchy_colors
@@ -36,7 +36,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-eye", dest="max_eye",
                         help="cap on the eye height in pixels (0 = no limit)")
     parser.add_argument("--position", choices=POSITIONS)
-    parser.add_argument("--mode", choices=MODES, help="overlay or fullscreen")
+    parser.add_argument("--mode", choices=MODES,
+                        help="overlay, fullscreen or window")
+    parser.add_argument("--backdrop", choices=BACKDROPS,
+                        help="window mode stage: glow or black")
     parser.add_argument("--interactive", action=argparse.BooleanOptionalAction,
                         default=None,
                         help="in fullscreen, let the eyes take clicks and Escape")
@@ -110,7 +113,8 @@ def main(argv: list[str]) -> int:
     for key in ("theme", "accent", "size", "eye_ratio", "spread", "pupil",
                 "max_eye", "position", "margin", "fps", "opacity", "monitor",
                 "blink", "wander", "shadow", "click_through", "mode",
-                "interactive", "reduced_motion", "sleep_after", "reactive"):
+                "backdrop", "interactive", "reduced_motion", "sleep_after",
+                "reactive"):
         value = getattr(arguments, key)
         if value is None:
             continue

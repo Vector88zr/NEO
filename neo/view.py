@@ -28,6 +28,7 @@ class EyesView(RenderMixin):
     WAKE_RATE = 14.0      # 1/s, opening again is quick (C3: under 200 ms)
     DOZE_RATE = 1.2       # 1/s, falling asleep is slow
     SACCADE_TIME = 0.12   # s, a big target jump snaps instead of sweeping (B4)
+    SCENE_EYE = 0.44      # window mode: eye height as a fraction of the window
 
     def __init__(self, config: Config, palette: Palette, cursor: HyprCursor,
                  tracker: WindowTracker, demo: bool = False) -> None:
@@ -64,6 +65,7 @@ class EyesView(RenderMixin):
         self._backdrop_box = (0, 0, 1, 1)
         self._lid_rest: cairo.ImageSurface | None = None
         self._lid_box = (0, 0, 1, 1)
+        self._scene: cairo.ImageSurface | None = None
         self._iris_open: cairo.ImageSurface | None = None
         self._iris_bare: cairo.ImageSurface | None = None
         self._iris_size = 0.0
@@ -82,11 +84,16 @@ class EyesView(RenderMixin):
     # -- geometry ---------------------------------------------------------- #
 
     def _max_eye(self) -> float:
-        """Eye height cap. Zero means: only fullscreen caps it (D3)."""
+        """Eye height cap. Zero means: no mode caps it, only max_eye."""
         if self.config.max_eye > 0:
             return float(self.config.max_eye)
-        if getattr(self.config, "mode", "overlay") == "fullscreen":
+        mode = getattr(self.config, "mode", "overlay")
+        if mode == "fullscreen":
             return self.height * 0.28
+        if mode == "window":
+            # The creature sits in a stage, not edge to edge: 44 % of the
+            # window height leaves room for the glow, dust and ground.
+            return self.height * self.SCENE_EYE
         return 0.0
 
     def fit_to_area(self, width: float, height: float) -> tuple[int, int]:

@@ -17,7 +17,8 @@ from .util import log
 # --------------------------------------------------------------------------- #
 
 POSITIONS = ("top", "center", "bottom")
-MODES = ("overlay", "fullscreen")
+MODES = ("overlay", "fullscreen", "window")
+BACKDROPS = ("glow", "black")
 
 CONFIG_TEMPLATE = '''# neo-eyes configuration
 # Save the file to apply changes live, or use:  neo_eyes.py ctl <command>
@@ -67,8 +68,14 @@ reactive = true
 click_through = true
 
 # "overlay" is a small pair anchored to an edge; "fullscreen" puts the pair in
-# the middle of the output, as large as the 28% height cap allows.
+# the middle of the output, as large as the 28% height cap allows; "window" is
+# a normal resizable app window with a dark stage behind the eyes (F11 or
+# Super+F fullscreens it).
 mode = "overlay"
+
+# Window mode backdrop: "glow" derives a dark emerald scene from the iris,
+# "black" keeps the stage pure black. Particles are kept in both.
+backdrop = "glow"
 
 # In fullscreen, accept clicks on the eyes themselves, so a double click or
 # Escape can leave the mode. Off keeps the eyes click-through everywhere.
@@ -102,6 +109,7 @@ class Config:
     reactive: bool = True
     click_through: bool = True
     mode: str = "overlay"
+    backdrop: str = "glow"
     interactive: bool = False
     reduced_motion: bool = False
     monitor: str = ""
@@ -130,6 +138,11 @@ def _coerce(field_name: str, value):
         value = str(value).strip().lower()
         if value not in MODES:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
+        return value
+    if field_name == "backdrop":
+        value = str(value).strip().lower()
+        if value not in BACKDROPS:
+            raise ValueError(f"backdrop must be one of {', '.join(BACKDROPS)}")
         return value
     if field_name == "theme":
         value = str(value).strip().lower()

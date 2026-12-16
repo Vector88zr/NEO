@@ -16,6 +16,11 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
 - **Fullscreen mode**: fill an output so the monitor itself seems to have
   eyes, below the bar, with a fade in and out — leave it with `Escape`
   (when `interactive`), a double click, or `ctl overlay`
+- **Window mode**: a normal, resizable app window with a dark stage behind the
+  creature — a pool of iris light, faint ground mist, a vignette and sparse
+  dust, kept clear of the eyes. Press `F11` (or `Super+F`) to fullscreen it;
+  `Escape` or a double click leaves fullscreen. `backdrop = "black"` keeps the
+  stage pure black
 - **Click-through overlay**: transparent, always on top, never in the way
 - **Theme aware**: picks up the Omarchy accent colour and light/dark mode,
   and follows live when you switch themes
@@ -77,7 +82,8 @@ blink = true
 wander = false
 shadow = true
 click_through = true
-mode = "overlay"
+mode = "overlay"      # overlay | fullscreen | window
+backdrop = "glow"     # window mode: glow | black
 interactive = false
 reduced_motion = false
 sleep_after = 60
@@ -97,6 +103,8 @@ python3 neo_eyes.py ctl pupil 0.5
 python3 neo_eyes.py ctl position center
 python3 neo_eyes.py ctl blink off
 python3 neo_eyes.py ctl fullscreen    # eyes on the whole output, or: ctl overlay
+python3 neo_eyes.py ctl window        # normal app window with the stage
+python3 neo_eyes.py ctl backdrop black
 python3 neo_eyes.py ctl interactive on
 python3 neo_eyes.py ctl sleep_after 0   # never doze off
 python3 neo_eyes.py ctl quit
@@ -104,7 +112,10 @@ python3 neo_eyes.py ctl quit
 
 In fullscreen the pair is capped at 28 % of the output height; set `max_eye`
 to your own limit if you want bigger or smaller eyes. Leaving fullscreen
-restores the previous size, position and margin.
+restores the previous size, position and margin. In `window` mode the pair is
+capped at 44 % of the window height so the stage stays visible around it, the
+window is a normal client (Hyprland tiles it unless you float it), and
+`size` is its starting size — the user can drag-resize it freely.
 
 `ctl` writes the value back to the config file, so it survives a restart.
 `neo_eyes.py ctl help` lists every command.
@@ -135,6 +146,7 @@ neo/
   geometry.py     the layout: one pure function from a size to two eyes
   view.py         state, gaze, blinking and the frame tick
   render.py       the painting: sprite caches, masked lids, iris detail
+  scene.py        the window stage: glow, mist, vignette and sparse dust
   control.py      the control socket client and its help text
   selfcheck.py    the offscreen invariants (`--selfcheck`)
   hyprland.py     the pointer and the focused window via Hyprland's IPC
@@ -163,6 +175,13 @@ measurements in [docs/performance.md](docs/performance.md).
 - A layer surface cannot change its keyboard mode after it is mapped, so
   entering or leaving fullscreen rebuilds the surface; the new one fades in
   over 250 ms (`reduced_motion` turns that off).
+- `window` mode is a normal GTK window instead of a layer surface: it keeps
+  the default full input region so it can be focused, moved and fullscreened,
+  and it never touches `click_through`. Its stage is painted once into a
+  cached opaque surface per window size and palette, so a resting frame is
+  one stage blit plus the cached eyes and nothing animates while the gaze is
+  settled. `F11` toggles fullscreen, `Escape` and double-click leave it, and
+  `window` falls back to `hyprctl clients` to find its own position for gaze.
 - The pointer position is read from the Hyprland command socket. At rest the
   sampling rate drops to 10 Hz; a moving pointer is sampled at `fps`.
 - The eye is painted whole — sphere shading, sclera, iris — and then **cut
@@ -206,7 +225,7 @@ look so the eyes read as spheres behind real eyelids at every size.
 - [ ] v0.4 — the creature pass ([R1–R5](docs/requirements.md#12-the-creature-pass-r1r5))
   - [x] R1 — rounder geometry, larger iris and pupil
   - [x] R2 — coloured lids, lit seam, crisper glints
-  - [ ] R3 — normal window with environment background
+  - [x] R3 — normal window with glow/black stage and sparse dust
   - [ ] R4 — breathing, glances, glow
   - [ ] R5 — docs, perf, sheets
 - [ ] follow the pointer across monitors and move between them
