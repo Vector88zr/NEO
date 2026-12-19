@@ -38,6 +38,10 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
   instead of squashing it, so the iris stays round
 - **Change it while it runs**: edit the config (applied within a second) or
   talk to the running instance with `ctl`
+- **A small settings panel**: `python3 neo_eyes.py panel` opens a GTK 4
+  window with a live preview of the real renderer — theme, accent, shape,
+  placement and life toggles, with Refresh and Quit eyes buttons. Changes
+  apply live when the eyes are running and are saved to the config either way
 - **Lightweight**: cached eye surfaces, a frame clock that only runs while
   something moves, lids paced at 30 Hz, and a surface cut to the eyes
   themselves — measured ~2 % of a core at rest and a few ms per frame while
@@ -127,6 +131,28 @@ window is a normal client (Hyprland tiles it unless you float it), and
 `ctl` writes the value back to the config file, so it survives a restart.
 `neo_eyes.py ctl help` lists every command.
 
+The same settings are in a small GTK 4 panel:
+
+```sh
+python3 neo_eyes.py panel
+```
+
+It shows a live preview drawn by the real renderer, with three pages —
+**Look** (theme, accent, size, eye ratio, spread, pupil), **Place** (mode,
+position, margin, backdrop) and **Life** (frame rate, opacity, doze delay and
+the behaviour toggles). Changes apply through the control socket while the
+eyes are running, or are written straight to the config when they are not;
+the footer shows whether the app is running, has **Refresh**, and a power
+button — **Start eyes** launches neo-eyes in the background (detached, like
+nohup), **Quit eyes** stops it. `panel --config PATH` edits another config
+file. The panel is a normal resizable window, so Hyprland tiles it like any
+other app and the preview and controls grow with the tile; float it with your
+usual toggle or a window rule when you prefer.
+
+<p align="center">
+  <img src="docs/screenshots/panel.png" width="380" alt="the settings panel">
+</p>
+
 ## Command line
 
 ```sh
@@ -135,6 +161,7 @@ python3 neo_eyes.py --eye-ratio 1.1 --spread 0.2 --pupil 0.5
 python3 neo_eyes.py --mode fullscreen --interactive   # monitors with eyes
 python3 neo_eyes.py --init-config      # write the default config and exit
 python3 neo_eyes.py --list-themes
+python3 neo_eyes.py panel              # GTK 4 settings panel with live preview
 python3 neo_eyes.py --selfcheck     # geometry and config invariants, no window
 python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 ```
@@ -155,6 +182,7 @@ neo/
   render.py       the painting: sprite caches, masked lids, iris detail
   scene.py        the window stage: glow, mist, vignette and sparse dust
   control.py      the control socket client and its help text
+  panel.py        the GTK 4 settings window with a live preview
   selfcheck.py    the offscreen invariants (`--selfcheck`)
   hyprland.py     the pointer and the focused window via Hyprland's IPC
   expression.py   the lid pose shared by blink, doze and squint
@@ -248,7 +276,7 @@ glances of its own, and a soft bloom when it wakes.
   - [x] R6 — docs, perf, sheets, corner placements
 - [ ] follow the pointer across monitors and move between them
 - [ ] custom sclera/outline colours, not just the accent
-- [ ] a small settings panel
+- [x] a small settings panel
 - [ ] Omarchy autostart hook
 - [ ] packaging (AUR)
 

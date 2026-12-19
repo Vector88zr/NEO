@@ -115,7 +115,7 @@ Three promises, in order of importance:
 | F1 | P1 | Start, stop, and autostart are documented and tested on Omarchy: a Hyprland `exec-once` line plus an Omarchy autostart hook. |
 | F2 | P1 | The process pauses rendering when the session is locked or the output is off (DPMS), and resumes without a restart. |
 | F3 | P2 | Packaging: AUR `neo-eyes` (or `-git`), installs a desktop entry and the config example. |
-| F4 | P2 | A settings panel; out of scope for v0.2, recorded so config keys stay stable. |
+| F4 | P2 | A settings panel; implemented as `neo_eyes.py panel` (GTK 4, live preview, ctl-backed with config fallback). |
 
 ---
 
