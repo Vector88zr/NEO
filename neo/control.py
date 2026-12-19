@@ -36,7 +36,9 @@ HELP = """commands:
   click_through <on|off>
   monitor <name|auto>
   reload                  re-read the config file
-  quit                    stop neo-eyes"""
+  quit                    stop neo-eyes
+
+  (The same settings are in a GTK window: python3 neo_eyes.py panel)"""
 
 
 # --------------------------------------------------------------------------- #
