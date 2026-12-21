@@ -123,7 +123,8 @@ interactive = false
 # No fade when the mode changes, for reduced-motion setups.
 reduced_motion = false
 
-# Restrict to a monitor connector name (e.g. "HDMI-A-1"). Empty = automatic.
+# Restrict to a monitor connector name (e.g. "HDMI-A-1"). Empty = follow the
+# pointer across outputs.
 monitor = ""
 '''
 

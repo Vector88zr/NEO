@@ -260,6 +260,8 @@ Fullscreen notes from the implementation:
   `interactive` change rebuilds the surface and fades the new one in; this is
   what makes `Escape` work after `ctl fullscreen` at runtime.
 
+Multi-monitor note: with `monitor` empty, `overlay` and `fullscreen` follow the pointer to whichever output it enters. GTK 4 has no pointer-to-monitor lookup on Wayland, so the global pointer point from `cursorpos` is matched against each `GdkMonitor`'s logical geometry; outputs are matched by connector so hotplugging and rebuilt monitors keep working, and a connector name in `monitor` pins the pair to that output. A8 (`screen = "all"`, independent pairs on every output) remains open.
+
 C4 note: Hyprland publishes no global click event (`IPC` events cover windows
 and workspaces only), so a click squint is limited to clicks that actually
 reach the eyes, i.e. `fullscreen` with `interactive = true`.

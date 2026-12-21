@@ -18,6 +18,8 @@ from .config import (MODES, POSITIONS, PRESETS, Config, _coerce,
                      parse_size, preset_values)
 from .geometry import GAZE_MARGIN, eye_shapes, gaze_reach, iris_radius
 from .hyprland import HyprCursor, WindowTracker
+from .monitors import (connector, follows_pointer, geometry_contains,
+                       monitor_at_point, monitor_by_name, same_monitor)
 from .palette import build_palette
 from .power import (REASON_LOCKED, REASON_OUTPUT_OFF, pause_reason,
                     parse_locked)
@@ -235,6 +237,51 @@ def selfcheck(stream=sys.stdout) -> int:
                   "F1: classic autostart remove did not restore the file")
         finally:
             autostart._config_home = original_home
+
+    # Multi-monitor: outputs compare by connector, a global point is matched
+    # against logical monitor geometries, a pinned monitor wins over the
+    # pointer, and only auto overlay/fullscreen follow the pointer.
+    class FakeGeometry:
+        def __init__(self, x, y, width, height):
+            self.x, self.y = x, y
+            self.width, self.height = width, height
+
+    class FakeMonitor:
+        def __init__(self, name, x=0, y=0, width=1920, height=1080):
+            self.name = name
+            self.geometry = FakeGeometry(x, y, width, height)
+
+        def get_connector(self):
+            return self.name
+
+        def get_geometry(self):
+            return self.geometry
+
+    first = FakeMonitor("HDMI-A-1", 0, 0, 1536, 864)     # 1920x1080 @ 1.25
+    second = FakeMonitor("DP-1", 1536, 0, 1920, 1080)
+    check(connector(first) == "HDMI-A-1"
+          and connector(None) is None
+          and same_monitor(first, FakeMonitor("HDMI-A-1"))
+          and not same_monitor(first, second)
+          and monitor_by_name([first, second], "DP-1") is second
+          and monitor_by_name([first, second], "") is None,
+          "multi-monitor: connector matching is wrong")
+    check(geometry_contains(first.geometry, (782, 452))
+          and geometry_contains(first.geometry, (1535.5, 863.5))
+          and not geometry_contains(first.geometry, (1536, 500))
+          and not geometry_contains(first.geometry, (-1, 0))
+          and not geometry_contains(None, (0, 0))
+          and monitor_at_point([first, second], (782, 452)) is first
+          and monitor_at_point([first, second], (1536, 0)) is second
+          and monitor_at_point([first, second], (4000, 0)) is None
+          and monitor_at_point([first, second], None) is None,
+          "multi-monitor: pointer-to-output geometry matching is wrong")
+    check(follows_pointer("overlay", "")
+          and follows_pointer("fullscreen", "")
+          and not follows_pointer("window", "")
+          and not follows_pointer("overlay", "HDMI-A-1")
+          and not follows_pointer("fullscreen", "DP-1"),
+          "multi-monitor: follow/pin rules are wrong")
 
     # F2: lock and DPMS state parsing pauses for the watched output only,
     # recognises a stranded lock, and fails open (keeps rendering) on junk.

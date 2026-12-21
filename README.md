@@ -10,6 +10,9 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
 ## Features
 
 - **Follows the pointer** with smooth, frame-rate independent easing
+- **Follows across monitors**: with `monitor` empty, overlay and fullscreen
+  move to whichever output the pointer enters; set a connector name (for
+  example `monitor = "HDMI-A-1"`) to pin the pair to one output
 - **Scalable shape**: one eye ratio, gap and pupil size, from a 80×60 px
   badge to a whole monitor; the geometry is a pure function, checked by
   `--selfcheck`
@@ -157,7 +160,11 @@ of the four corners (`top-left`, `top-right`, `bottom-left`, `bottom-right`);
 The CLI takes the same names: `--position bottom-right`. In fullscreen the
 pair is capped at 28 % of the output height; set `max_eye` to your own limit
 if you want bigger or smaller eyes. Leaving fullscreen
-restores the previous size, position and margin. In `window` mode the pair is
+restores the previous size, position and margin. With `monitor` empty, the
+pair moves with the pointer from one output to another in both overlay and
+fullscreen; `--monitor DP-1` (or `ctl monitor DP-1`) pins it to that output.
+`ctl status` shows the configured choice and the output the surface is on. In
+`window` mode the pair is
 capped at 48 % of the window height so the stage stays visible around it, the
 window is a normal client (Hyprland tiles it unless you float it), and
 `size` is its starting size — the user can drag-resize it freely.
@@ -221,6 +228,7 @@ neo/
   control.py      the control socket client and its help text
   panel.py        the GTK 4 settings window with a live preview
   autostart.py    the Omarchy post-boot hook and Hyprland autostart line
+  monitors.py     output matching and pointer-to-monitor lookup
   power.py        the lock / DPMS pause watcher (F2)
   selfcheck.py    the offscreen invariants (`--selfcheck`)
   hyprland.py     the pointer and the focused window via Hyprland's IPC
@@ -265,6 +273,12 @@ measurements in [docs/performance.md](docs/performance.md).
   missing compositor state fails open so the eyes keep rendering.
 - The pointer position is read from the Hyprland command socket. At rest the
   sampling rate drops to 10 Hz; a moving pointer is sampled at `fps`.
+- **Multi-monitor**: outputs are matched by connector rather than object
+  identity, and a global pointer point is matched against each monitor's
+  logical `GdkMonitor` geometry. In auto overlay and fullscreen the pair
+  checks the pointer's output about 10 times a second and remaps the layer
+  surface when it crosses an output boundary; a pinned `monitor` ignores the
+  pointer. Hotplug events and resuming from lock/DPMS re-resolve the output.
 - The eye is painted whole — sphere shading, sclera, iris — and then **cut
   open by its own lids**: each margin is an arc of the eye's ellipse anchored
   at the canthi, and the lid surface is a dome of the eye's own emerald, lit
@@ -324,7 +338,7 @@ glances of its own, and a soft bloom when it wakes.
   - [x] R4 — the creature look: storybook material and states
   - [x] R5 — life: breathing pupil, glances, wake/click bloom
   - [x] R6 — docs, perf, sheets, corner placements
-- [ ] follow the pointer across monitors and move between them
+- [x] follow the pointer across monitors and move between them
 - [ ] custom sclera/outline colours, not just the accent
 - [x] a small settings panel
 - [x] Omarchy autostart hook

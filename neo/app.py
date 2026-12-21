@@ -17,6 +17,8 @@ from .config import (Config, _coerce, apply_overrides, load_config,
 from .control import HELP
 from .gtk import GLib, GLibUnix, Gdk, Gtk, Gtk4LayerShell
 from .hyprland import HyprCursor, WindowTracker
+from .monitors import (connector, follows_pointer, monitor_at_point,
+                       monitor_by_name, monitor_list, same_monitor)
 from .palette import build_palette, omarchy_signature
 from .paths import CONTROL_SOCKET, RUNTIME_DIR
 from .power import POLL_MS, PauseMonitor
@@ -64,6 +66,8 @@ class App:
         self.tick_ms = 0.0
         self.power = PauseMonitor()
         self._paused_reason: str | None = None
+        self._monitors = None
+        self._last_monitor_check = 0.0
 
     # -- lifecycle --------------------------------------------------------- #
 
@@ -82,6 +86,11 @@ class App:
         self.area.set_opacity(self.config.opacity)
         self.window.present()
         self._apply_input_region()
+
+        display = Gdk.Display.get_default()
+        if display is not None:
+            self._monitors = display.get_monitors()
+            self._monitors.connect("items-changed", self._on_monitors_changed)
 
         GLib.timeout_add(400, self._track_window)
         GLib.timeout_add_seconds(5, self._track_window_periodic)
@@ -182,6 +191,16 @@ class App:
         Gtk4LayerShell.set_keyboard_mode(self.window, keyboard)
 
         if fullscreen:
+            if self.config.monitor:
+                configured = monitor_by_name(
+                    monitor_list(Gdk.Display.get_default()),
+                    self.config.monitor,
+                )
+                if configured is not None:
+                    self._fullscreen_monitor = configured
+                    self._home_monitor = configured
+                elif self._fullscreen_monitor is None:
+                    log(f"monitor {self.config.monitor!r} not found")
             if self._fullscreen_monitor is None:
                 self._fullscreen_monitor = self._pointer_monitor()
             monitor = self._fullscreen_monitor or self._home_monitor
@@ -199,10 +218,7 @@ class App:
         else:
             self._fullscreen_monitor = None
             self.view.clear_design()
-            if self.config.monitor:
-                self._apply_monitor()
-            elif self._home_monitor is not None:
-                Gtk4LayerShell.set_monitor(self.window, self._home_monitor)
+            self._apply_monitor()
             self._apply_size()
         self._input_key = None
 
@@ -231,23 +247,93 @@ class App:
         if old is not None:
             old.destroy()
 
-    def _pointer_monitor(self):
-        """The monitor under the pointer, else the first one (Q4)."""
+    def _monitor_at(self, point: tuple[float, float] | None):
+        """The output whose logical geometry contains a global pointer point."""
+        if point is None:
+            return None
         display = Gdk.Display.get_default()
         if display is None:
             return None
-        monitors = display.get_monitors()
-        pointer = self.view.pointer or self.cursor.pos()
-        if pointer is not None and hasattr(display, "get_monitor_at_point"):
-            try:
-                monitor = display.get_monitor_at_point(pointer[0], pointer[1])
-            except (TypeError, AttributeError):
-                monitor = None
-            if monitor is not None:
-                return monitor
-        if monitors.get_n_items() > 0:
-            return monitors.get_item(0)
-        return None
+        return monitor_at_point(monitor_list(display), point)
+
+    def _pointer_monitor(self):
+        """The monitor under the pointer, else the first one (Q4)."""
+        display = Gdk.Display.get_default()
+        monitors = monitor_list(display)
+        pointer = None if getattr(self.view, "demo", False) else self.view.pointer
+        pointer = pointer or self.cursor.pos()
+        monitor = self._monitor_at(pointer)
+        if monitor is not None:
+            return monitor
+        return monitors[0] if monitors else None
+
+    def _follow_pointer_monitor(self, now: float) -> bool:
+        """Auto modes move the eyes to the output the pointer enters."""
+        if getattr(self.view, "demo", False):
+            return False
+        if not follows_pointer(self.config.mode, self.config.monitor):
+            return False
+        if now - self._last_monitor_check < 0.1:
+            return False
+        self._last_monitor_check = now
+        monitor = self._monitor_at(self.view.pointer)
+        if monitor is None:
+            return False
+        if self.config.mode == "fullscreen":
+            if same_monitor(monitor, self._fullscreen_monitor):
+                return False
+            self._fullscreen_monitor = monitor
+            self._home_monitor = monitor
+            self._apply_window_state()
+        else:
+            if same_monitor(monitor, self._home_monitor):
+                return False
+            self._home_monitor = monitor
+            self._apply_monitor()
+        self._track_soon()
+        log(f"monitor: followed pointer to "
+            f"{connector(monitor) or 'output'}")
+        return True
+
+    def _track_soon(self) -> None:
+        """Refresh the surface rect after a monitor hop/remap."""
+        GLib.timeout_add(150, self._track_window)
+        GLib.timeout_add(500, self._track_window)
+
+    def _on_monitors_changed(self, *_args) -> None:
+        GLib.idle_add(self._sync_monitors)
+
+    def _sync_monitors(self) -> bool:
+        """Re-resolve the monitor after a hotplug or an output change."""
+        if self._paused_reason is not None:
+            return False
+        display = Gdk.Display.get_default()
+        if display is None or self.config.mode == "window":
+            return False
+        monitors = monitor_list(display)
+        if not monitors:
+            return False
+        if self.config.monitor:
+            monitor = monitor_by_name(monitors, self.config.monitor)
+            if monitor is None:
+                return False
+        else:
+            monitor = self._pointer_monitor()
+        if monitor is None:
+            return False
+        if self.config.mode == "fullscreen":
+            if monitor is self._fullscreen_monitor:
+                return False
+            self._fullscreen_monitor = monitor
+            self._home_monitor = monitor
+            self._apply_window_state()
+        else:
+            if monitor is self._home_monitor:
+                return False
+            self._home_monitor = monitor
+            self._apply_monitor()
+        self._track_soon()
+        return False
 
     def _on_quit_signal(self) -> bool:
         self.quit()
@@ -342,6 +428,8 @@ class App:
             # Keep the clock alive: an unchanged instant at the start of a
             # blink must not drop us back to the 100 ms idle poll.
             active = True
+        if self._follow_pointer_monitor(now):
+            active = True
         if active:
             self.area.queue_draw()
         if self._drive_fade(now):
@@ -421,7 +509,12 @@ class App:
         if mode_changed:
             self._apply_mode()
         elif config.mode == "fullscreen":
-            if (config.eye_ratio, config.spread, config.max_eye, config.pupil) != (
+            monitor_changed = config.monitor != old.monitor
+            if monitor_changed:
+                self._fullscreen_monitor = None
+            if monitor_changed or (
+                config.eye_ratio, config.spread, config.max_eye, config.pupil
+            ) != (
                 old.eye_ratio, old.spread, old.max_eye, old.pupil
             ):
                 # The surface is cut to the eyes, so a new shape is a new size.
@@ -552,17 +645,26 @@ class App:
             Gtk4LayerShell.set_margin(window, edge, self.config.margin)
 
     def _apply_monitor(self) -> None:
-        name = self.config.monitor
-        if not name or self.config.mode == "window":
+        if self.config.mode == "window":
             return
-        display = Gdk.Display.get_default()
-        monitors = display.get_monitors()
-        for index in range(monitors.get_n_items()):
-            monitor = monitors.get_item(index)
-            if monitor.get_connector() == name:
-                Gtk4LayerShell.set_monitor(self.window, monitor)
-                return
-        log(f"monitor {name!r} not found")
+        if self.config.mode == "fullscreen":
+            return
+        if self.config.monitor:
+            monitor = monitor_by_name(
+                monitor_list(Gdk.Display.get_default()),
+                self.config.monitor,
+            )
+            if monitor is None:
+                log(f"monitor {self.config.monitor!r} not found")
+                monitor = self._home_monitor
+            else:
+                self._home_monitor = monitor
+        else:
+            monitor = self._pointer_monitor() or self._home_monitor
+            if monitor is not None:
+                self._home_monitor = monitor
+        if monitor is not None:
+            Gtk4LayerShell.set_monitor(self.window, monitor)
 
     def _track_window(self) -> bool:
         self.tracker.refresh()
@@ -623,6 +725,7 @@ class App:
         self._last_update = 0.0
         self.area.queue_draw()
         self._start_tick()
+        GLib.idle_add(self._sync_monitors)
         log("rendering resumed")
 
     # -- control socket ---------------------------------------------------- #
@@ -756,6 +859,7 @@ class App:
         pointer = self.view.pointer
         render = (f"paused ({self._paused_reason})"
                   if self._paused_reason else "active")
+        watched = self._watched_monitor()
         lines = [
             f"{APP_NAME} {VERSION}  (pid {os.getpid()})",
             f"theme     {self.palette.name}",
@@ -777,7 +881,8 @@ class App:
             f"wander    {'on' if config.wander else 'off'}",
             f"shadow    {'on' if config.shadow else 'off'}",
             f"clickthru {'on' if config.click_through else 'off'}",
-            f"monitor   {config.monitor or 'auto'}",
+            f"monitor   {config.monitor or 'auto'} "
+            f"(on {watched or 'unknown'})",
             f"rect      {rect}",
             f"frames    {self.view.frames} "
             f"(draw {self.view.draw_ms:.2f} ms, tick {self.tick_ms:.2f} ms)",
