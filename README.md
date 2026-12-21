@@ -25,6 +25,8 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
 - **Theme aware**: picks up the Omarchy accent colour and light/dark mode,
   and follows live when you switch themes
 - **Built-in palettes**: `default`, `matrix`, `midnight`, `mono`, `amber`, `rose`
+- **Presets**: `ctl preset cute|minimal|kaiju` sets a coherent bundle of
+  shape, placement and life values in one command
 - **Alive**: blinks, snaps its gaze on big pointer jumps, squints when you
   click it, and dozes off with half-closed lids after `sleep_after` seconds of
   stillness (any movement wakes it within 200 ms). While it is still it keeps
@@ -101,6 +103,9 @@ or use the control socket:
 
 ```sh
 python3 neo_eyes.py ctl status
+python3 neo_eyes.py ctl preset cute    # the default creature, overlay top
+python3 neo_eyes.py ctl preset minimal # a small, quiet badge
+python3 neo_eyes.py ctl preset kaiju   # giant eyes across the output
 python3 neo_eyes.py ctl theme matrix
 python3 neo_eyes.py ctl accent '#ff2d95'
 python3 neo_eyes.py ctl size 420x200
@@ -129,7 +134,9 @@ window is a normal client (Hyprland tiles it unless you float it), and
 `size` is its starting size — the user can drag-resize it freely.
 
 `ctl` writes the value back to the config file, so it survives a restart.
-`neo_eyes.py ctl help` lists every command.
+`neo_eyes.py ctl help` lists every command. A preset changes size, shape,
+placement, mode and the life toggles together; it leaves theme, accent,
+monitor, fps, opacity and reduced_motion alone.
 
 The same settings are in a small GTK 4 panel:
 
@@ -266,7 +273,10 @@ glances of its own, and a soft bloom when it wakes.
 - [ ] v0.3 — the look
   - [x] M4 — spherical eyeball, emerald iris material, masked eyelids,
         contact sheet, measured cost
-  - [ ] M5 — presets, autostart, docs, tag `v0.3.0`
+  - [ ] M5 — polish and ship
+    - [x] presets: `ctl preset cute|minimal|kaiju`
+    - [ ] autostart hook
+    - [ ] docs and tag `v0.3.0`
 - [x] v0.4 — the creature pass ([R1–R6](docs/requirements.md#12-the-creature-pass-r1r6))
   - [x] R1 — rounder geometry, larger iris and pupil
   - [x] R2 — coloured lids, lit seam, crisper glints

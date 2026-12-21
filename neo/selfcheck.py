@@ -8,7 +8,8 @@ import time
 
 import cairo
 
-from .config import POSITIONS, Config, _coerce, parse_size
+from .config import (MODES, POSITIONS, PRESETS, Config, _coerce,
+                     parse_size, preset_values)
 from .geometry import GAZE_MARGIN, eye_shapes, gaze_reach, iris_radius
 from .hyprland import HyprCursor, WindowTracker
 from .palette import build_palette
@@ -134,6 +135,35 @@ def selfcheck(stream=sys.stdout) -> int:
         check(False, "config: position = 'left' was accepted")
     except ValueError:
         pass
+
+    # E4: every preset is a valid, coherent bundle, and bad names are refused.
+    for name, values in PRESETS.items():
+        try:
+            bundle = preset_values(name)
+        except ValueError as error:
+            check(False, f"preset {name!r} rejected: {error}")
+            continue
+        check(bundle == values, f"preset {name!r} changed while copying")
+        for key, value in bundle.items():
+            try:
+                coerced = _coerce(key, value)
+            except (TypeError, ValueError) as error:
+                check(False, f"preset {name}: {key} = {value!r}: {error}")
+            else:
+                check(coerced == value,
+                      f"preset {name}: {key} = {value!r} coerced to {coerced!r}")
+        check(bundle.get("mode") in MODES,
+              f"preset {name}: mode {bundle.get('mode')!r} is invalid")
+        check(parse_size(bundle["size"]) == tuple(
+            int(part) for part in bundle["size"].split("x")),
+              f"preset {name}: size {bundle['size']!r} is invalid")
+    try:
+        preset_values("nope")
+        check(False, "preset 'nope' was accepted")
+    except ValueError:
+        pass
+    check(preset_values(" CUTE ") == PRESETS["cute"],
+          "preset names are not case-insensitive")
 
     # In fullscreen the eye height is capped at 28% of the surface (D3);
     # in window mode it is capped at 48% to leave room for the stage (R3);

@@ -12,6 +12,7 @@ from .paths import CONTROL_SOCKET
 
 HELP = """commands:
   status                  show the current settings and state
+  preset <cute|minimal|kaiju>  a coherent bundle of look and life values
   theme <name>            auto | omarchy | default | matrix | midnight | mono | amber | rose
   accent <#rrggbb|none>   override the iris colour
   size <WxH>              window size in logical pixels

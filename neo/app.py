@@ -13,7 +13,7 @@ import cairo
 
 from . import APP_NAME, VERSION
 from .config import (Config, _coerce, apply_overrides, load_config,
-                     parse_size, update_config_file)
+                     parse_size, preset_values, update_config_file)
 from .control import HELP
 from .gtk import GLib, GLibUnix, Gdk, Gtk, Gtk4LayerShell
 from .hyprland import HyprCursor, WindowTracker
@@ -647,6 +647,15 @@ class App:
         if command in ("fullscreen", "overlay", "window"):
             self._set("mode", command)
             return f"mode = {command}"
+        if command == "preset":
+            if not arguments:
+                return "error: preset needs a name"
+            try:
+                values = preset_values(arguments[0])
+            except ValueError as error:
+                return f"error: {error}"
+            self._set_many(values)
+            return f"preset = {arguments[0].lower()} ({len(values)} settings)"
 
         if command in ("theme", "accent", "size", "eye_ratio", "spread",
                        "pupil", "max_eye", "position", "margin",
@@ -668,13 +677,18 @@ class App:
         return f"error: unknown command {command!r} (try 'help')"
 
     def _set(self, key: str, value) -> None:
+        self._set_many({key: value})
+
+    def _set_many(self, values: dict) -> None:
+        """Save and apply a bundle of values in one pass (presets)."""
         try:
-            update_config_file(self.config_path, {key: value})
+            update_config_file(self.config_path, values)
             self._mtime = self._stat_config()
         except OSError as error:
             log(f"cannot save config: {error}")
         config = apply_overrides(load_config(self.config_path), self.overrides)
-        setattr(config, key, value)
+        for key, value in values.items():
+            setattr(config, key, value)
         self.apply(config)
 
     def _status(self) -> str:

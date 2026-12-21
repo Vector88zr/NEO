@@ -105,7 +105,7 @@ Three promises, in order of importance:
 | E1 | P0 | Every new P0/P1 requirement is reachable both from `config.toml` and from `ctl`, with the same names and value types. |
 | E2 | P0 | Config edits apply within 1 s without restarting; invalid values are rejected with a message and leave the previous value in place. |
 | E3 | P0 | `ctl status` reports mode, screen, layout, scale, sleep state, and the reason for the last rejected value, if any. |
-| E4 | P1 | Presets: `ctl preset cute\|minimal\|kaiju` set a coherent bundle of values in one command. |
+| E4 | P1 | Presets: `ctl preset cute\|minimal\|kaiju` set a coherent bundle of values in one command. Implemented in `neo/config.py`. |
 | E5 | P1 | Mode changes animate over 250 ms (fade or scale), unless `reduced_motion = true`. |
 
 ### F. Lifecycle
@@ -275,7 +275,7 @@ Already satisfied by v0.1.0: A4, B1, C1, D6 (checked by the scaling assertions
 in `--selfcheck`), N8 (partly), N9 (no sockets other than the Hyprland and
 control sockets).
 
-Still open for v0.2: D4 (partial: no idle drift easing), D5, E4, A7, C5–C6.
+Still open from v0.2: D4 (partial: no idle drift easing), D5, A7, C5–C6; E4 landed with the presets.
 
 ## 10. Milestones
 
@@ -285,7 +285,7 @@ Still open for v0.2: D4 (partial: no idle drift easing), D5, E4, A7, C5–C6.
 | M2 — fullscreen | A1–A3, A5–A6, E5, Q1/Q4 decided | AC-1 and AC-2 pass on one output |
 | M3 — life | C3, C4, B4, N1–N7 measured | AC-3 and AC-4 pass; a measurement note is committed ✓ |
 | M4 — the look | V1–V9, contact sheet, measured cost | The eyes read as spheres with real lids at every size; `--selfcheck` holds the invariants ✓ |
-| M5 — polish and ship | A7, E4, F1, F2, docs and README | Tag `v0.3.0`, autostart documented |
+| M5 — polish and ship | A7, F1, F2, docs and README (E4 ✓) | Tag `v0.3.0`, autostart documented |
 | Later | A8, C5–C6, D5, D7, F3, F4 | — |
 
 ## 11. How to verify

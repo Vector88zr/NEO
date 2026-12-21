@@ -21,6 +21,43 @@ POSITIONS = ("top", "center", "bottom",
 MODES = ("overlay", "fullscreen", "window")
 BACKDROPS = ("glow", "black")
 
+# A preset is a coherent bundle of look, placement and life values. It
+# deliberately leaves theme, accent, monitor, fps, opacity and reduced_motion
+# alone: those are the user's own setup, not part of the creature's shape.
+PRESETS = {
+    "cute": {
+        "size": "360x170", "eye_ratio": 1.06, "spread": 0.05,
+        "pupil": 0.60, "max_eye": 0, "position": "top", "margin": 72,
+        "mode": "overlay", "backdrop": "glow", "blink": True,
+        "wander": True, "shadow": True, "sleep_after": 60,
+        "reactive": True, "click_through": True, "interactive": False,
+    },
+    "minimal": {
+        "size": "240x110", "eye_ratio": 1.00, "spread": 0.02,
+        "pupil": 0.55, "max_eye": 0, "position": "top", "margin": 48,
+        "mode": "overlay", "backdrop": "glow", "blink": True,
+        "wander": False, "shadow": False, "sleep_after": 120,
+        "reactive": False, "click_through": True, "interactive": False,
+    },
+    "kaiju": {
+        "size": "480x240", "eye_ratio": 1.08, "spread": 0.04,
+        "pupil": 0.62, "max_eye": 0, "position": "center", "margin": 72,
+        "mode": "fullscreen", "backdrop": "glow", "blink": True,
+        "wander": True, "shadow": True, "sleep_after": 60,
+        "reactive": True, "click_through": True, "interactive": False,
+    },
+}
+PRESET_NAMES = tuple(PRESETS)
+
+
+def preset_values(name: str) -> dict:
+    """The values for one preset, or a ValueError naming the choices."""
+    key = str(name).strip().lower()
+    if key not in PRESETS:
+        raise ValueError(
+            f"preset must be one of {', '.join(PRESET_NAMES)}")
+    return dict(PRESETS[key])
+
 CONFIG_TEMPLATE = '''# neo-eyes configuration
 # Save the file to apply changes live, or use:  neo_eyes.py ctl <command>
 
