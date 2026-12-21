@@ -78,6 +78,9 @@ def main(argv: list[str]) -> int:
     if argv and argv[0] == "panel":
         from .panel import run_panel
         return run_panel(argv[1:])
+    if argv and argv[0] == "autostart":
+        from .autostart import run_autostart
+        return run_autostart(argv[1:])
 
     # A tiny cairo surface is cheaper through the cairo renderer than through
     # the GL/Vulkan ones; keep an explicit choice if the user made one.

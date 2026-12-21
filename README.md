@@ -71,6 +71,32 @@ Stop it with `Ctrl+C`, `neo_eyes.py ctl quit`, or `pkill -f neo_eyes.py`.
 
 The first run writes a commented config to `~/.config/neo-eyes/config.toml`.
 
+## Autostart
+
+```sh
+python3 neo_eyes.py autostart install          # both hooks
+python3 neo_eyes.py autostart status
+python3 neo_eyes.py autostart remove           # undo both
+```
+
+This installs two independent startup hooks:
+
+- the Omarchy post-boot hook,
+  `~/.config/omarchy/hooks/post-boot.d/neo-eyes`, an executable script that
+  starts neo-eyes detached after the desktop is up;
+- the Hyprland autostart line in `~/.config/hypr/autostart.lua`,
+  `o.launch_on_start("/usr/bin/python3 /path/to/neo_eyes.py")` — the Lua
+  equivalent of `exec-once` in current Omarchy. If only a classic
+  `~/.config/hypr/hyprland.conf` exists, an `exec-once = ...` line is added
+  there instead.
+
+`autostart install hook` and `autostart install hyprland` install one at a
+time. Both are idempotent, leave the rest of the file alone, and `remove`
+restores it; an unrelated hook file is never overwritten. Since neo-eyes is
+single-instance, a login that runs both hooks is harmless. Changes apply at
+the next login — start it now with `python3 neo_eyes.py` or the panel's
+**Start eyes** button.
+
 ## Change settings
 
 Everything can be changed at runtime. Edit the config file and save — the
@@ -169,6 +195,7 @@ python3 neo_eyes.py --mode fullscreen --interactive   # monitors with eyes
 python3 neo_eyes.py --init-config      # write the default config and exit
 python3 neo_eyes.py --list-themes
 python3 neo_eyes.py panel              # GTK 4 settings panel with live preview
+python3 neo_eyes.py autostart install  # Omarchy + Hyprland startup hooks
 python3 neo_eyes.py --selfcheck     # geometry and config invariants, no window
 python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 ```
@@ -190,6 +217,7 @@ neo/
   scene.py        the window stage: glow, mist, vignette and sparse dust
   control.py      the control socket client and its help text
   panel.py        the GTK 4 settings window with a live preview
+  autostart.py    the Omarchy post-boot hook and Hyprland autostart line
   selfcheck.py    the offscreen invariants (`--selfcheck`)
   hyprland.py     the pointer and the focused window via Hyprland's IPC
   expression.py   the lid pose shared by blink, doze and squint
@@ -275,7 +303,7 @@ glances of its own, and a soft bloom when it wakes.
         contact sheet, measured cost
   - [ ] M5 — polish and ship
     - [x] presets: `ctl preset cute|minimal|kaiju`
-    - [ ] autostart hook
+    - [x] autostart hook: `neo_eyes.py autostart install|status|remove`
     - [ ] docs and tag `v0.3.0`
 - [x] v0.4 — the creature pass ([R1–R6](docs/requirements.md#12-the-creature-pass-r1r6))
   - [x] R1 — rounder geometry, larger iris and pupil
@@ -287,7 +315,7 @@ glances of its own, and a soft bloom when it wakes.
 - [ ] follow the pointer across monitors and move between them
 - [ ] custom sclera/outline colours, not just the accent
 - [x] a small settings panel
-- [ ] Omarchy autostart hook
+- [x] Omarchy autostart hook
 - [ ] packaging (AUR)
 
 ## License

@@ -112,7 +112,7 @@ Three promises, in order of importance:
 
 | ID | Pri | Requirement |
 |----|-----|-------------|
-| F1 | P1 | Start, stop, and autostart are documented and tested on Omarchy: a Hyprland `exec-once` line plus an Omarchy autostart hook. |
+| F1 | P1 | Start, stop, and autostart are documented and tested on Omarchy: a Hyprland `exec-once` line plus an Omarchy autostart hook. Implemented in `neo/autostart.py`: `o.launch_on_start` in `~/.config/hypr/autostart.lua` (the Lua form of `exec-once`; classic `hyprland.conf` gets `exec-once = ...`) and `~/.config/omarchy/hooks/post-boot.d/neo-eyes`. |
 | F2 | P1 | The process pauses rendering when the session is locked or the output is off (DPMS), and resumes without a restart. |
 | F3 | P2 | Packaging: AUR `neo-eyes` (or `-git`), installs a desktop entry and the config example. |
 | F4 | P2 | A settings panel; implemented as `neo_eyes.py panel` (GTK 4, live preview, ctl-backed with config fallback). |
@@ -275,7 +275,7 @@ Already satisfied by v0.1.0: A4, B1, C1, D6 (checked by the scaling assertions
 in `--selfcheck`), N8 (partly), N9 (no sockets other than the Hyprland and
 control sockets).
 
-Still open from v0.2: D4 (partial: no idle drift easing), D5, A7, C5–C6; E4 landed with the presets.
+Still open from v0.2: D4 (partial: no idle drift easing), D5, A7, C5–C6; E4 (presets) and F1 (autostart) have landed.
 
 ## 10. Milestones
 
@@ -285,7 +285,7 @@ Still open from v0.2: D4 (partial: no idle drift easing), D5, A7, C5–C6; E4 la
 | M2 — fullscreen | A1–A3, A5–A6, E5, Q1/Q4 decided | AC-1 and AC-2 pass on one output |
 | M3 — life | C3, C4, B4, N1–N7 measured | AC-3 and AC-4 pass; a measurement note is committed ✓ |
 | M4 — the look | V1–V9, contact sheet, measured cost | The eyes read as spheres with real lids at every size; `--selfcheck` holds the invariants ✓ |
-| M5 — polish and ship | A7, F1, F2, docs and README (E4 ✓) | Tag `v0.3.0`, autostart documented |
+| M5 — polish and ship | A7, F2, docs and README (E4 ✓, F1 ✓) | Tag `v0.3.0`, autostart documented |
 | Later | A8, C5–C6, D5, D7, F3, F4 | — |
 
 ## 11. How to verify
