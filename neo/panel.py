@@ -9,7 +9,7 @@ still written to the config and applied on the next start.
 
 The preview is the real renderer: it builds an ``EyesView`` from the current
 config and draws it straight into a ``Gtk.DrawingArea``, so theme, shape,
-opacity and accent changes are visible before you look away from the panel.
+opacity and colour changes are visible before you look away from the panel.
 """
 
 from __future__ import annotations
@@ -95,6 +95,11 @@ def _rgba_to_hex(rgba: Gdk.RGBA) -> str:
         max(0, min(255, round(rgba.green * 255))),
         max(0, min(255, round(rgba.blue * 255))),
     )
+
+
+def _colour_hex(colour) -> str:
+    return "#%02x%02x%02x" % tuple(
+        max(0, min(255, round(channel * 255))) for channel in colour)
 
 
 def _install_css() -> None:
@@ -239,6 +244,26 @@ class Panel:
         self.widgets[key] = widget
         return row + 1
 
+    def _colour_row(self, grid, row, label, key, title, reset_tip) -> int:
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        dialog = Gtk.ColorDialog(title=title)
+        try:
+            dialog.set_with_alpha(False)
+        except AttributeError:
+            pass
+        button = Gtk.ColorDialogButton.new(dialog)
+        button.set_valign(Gtk.Align.CENTER)
+        button.connect("notify::rgba", self._on_colour, key)
+        reset = Gtk.Button(label="auto")
+        reset.add_css_class("flat-reset")
+        reset.set_tooltip_text(reset_tip)
+        reset.connect("clicked", self._on_colour_reset, key)
+        box.append(button)
+        box.append(reset)
+        self._row(grid, row, label, box)
+        self.widgets[key] = button
+        return row + 1
+
     def _slider(self, grid, row, label, key, low, high, step,
                 digits, fmt) -> int:
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -261,26 +286,15 @@ class Panel:
     def _build_look(self, grid: Gtk.Grid) -> None:
         row = self._group(grid, 0, "Colour")
         row = self._drop_down(grid, row, "Theme", "theme", THEME_NAMES)
-
-        accent_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        dialog = Gtk.ColorDialog(title="Iris accent")
-        try:
-            dialog.set_with_alpha(False)
-        except AttributeError:
-            pass
-        button = Gtk.ColorDialogButton.new(dialog)
-        button.set_valign(Gtk.Align.CENTER)
-        button.connect("notify::rgba", self._on_accent)
-        reset = Gtk.Button(label="auto")
-        reset.add_css_class("flat-reset")
-        reset.set_tooltip_text("Use the theme's own accent")
-        reset.connect("clicked", self._on_accent_reset)
-        accent_box.append(button)
-        accent_box.append(reset)
-        self._row(grid, row, "Accent", accent_box)
-        self.widgets["accent"] = button
-        row += 1
-
+        row = self._colour_row(
+            grid, row, "Accent", "accent", "Iris accent",
+            "Use the theme's own accent")
+        row = self._colour_row(
+            grid, row, "Sclera", "sclera", "Sclera colour",
+            "Use the iris-derived mint sclera")
+        row = self._colour_row(
+            grid, row, "Outline", "outline", "Outline colour",
+            "Use the iris-derived forest outline")
         row = self._group(grid, row + 1, "Shape")
         size_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.width_spin = Gtk.SpinButton.new_with_range(120, 4000, 10)
@@ -356,6 +370,7 @@ class Panel:
         was_loading, self._loading = self._loading, True
         try:
             config = self.config
+            defaults = self._palette_colours()
             for key, widget in self.widgets.items():
                 if ":" in key:
                     continue
@@ -373,7 +388,7 @@ class Panel:
                 elif isinstance(widget, Gtk.Switch):
                     widget.set_active(bool(value))
                 elif isinstance(widget, Gtk.ColorDialogButton):
-                    colour = config.accent or self._palette_accent()
+                    colour = getattr(config, key, "") or defaults[key]
                     widget.set_rgba(_hex_to_rgba(colour))
             width, height = self._parse_size(config.size)
             self.width_spin.set_value(width)
@@ -382,12 +397,17 @@ class Panel:
         finally:
             self._loading = was_loading
 
-    def _palette_accent(self) -> str:
+    def _palette_colours(self) -> dict[str, str]:
         try:
-            accent = build_palette(self.config).accent
+            palette = build_palette(self.config)
         except Exception:
-            return "#4aa3ff"
-        return "#%02x%02x%02x" % tuple(round(c * 255) for c in accent)
+            return {"accent": "#4aa3ff", "sclera": "#e8f6ef",
+                    "outline": "#0a2418"}
+        return {
+            "accent": _colour_hex(palette.accent),
+            "sclera": _colour_hex(palette.sclera_hi),
+            "outline": _colour_hex(palette.outline),
+        }
 
     def _set_scale_label(self, key: str, value: float) -> None:
         label = self.widgets.get(f"{key}:label")
@@ -458,8 +478,10 @@ class Panel:
         index = widget.get_selected()
         if 0 <= index < len(names):
             self._change(key, names[index])
-            if key == "theme" and not self.config.accent:
-                self._refresh_accent_swatch()
+            if key == "theme":
+                for colour_key in ("accent", "sclera", "outline"):
+                    if not getattr(self.config, colour_key, ""):
+                        self._refresh_colour_swatch(colour_key)
 
     def _on_slider(self, widget, key, label, fmt) -> None:
         if self._loading:
@@ -485,19 +507,22 @@ class Panel:
         height = int(self.height_spin.get_value())
         self._queue("size", f"{width}x{height}", delay=350)
 
-    def _on_accent(self, widget, _pspec) -> None:
+    def _on_colour(self, widget, _pspec, key) -> None:
         if self._loading:
             return
-        self._change("accent", _rgba_to_hex(widget.get_rgba()))
+        self._change(key, _rgba_to_hex(widget.get_rgba()))
 
-    def _on_accent_reset(self, _button) -> None:
-        self._change("accent", "none")
-        self._refresh_accent_swatch()
+    def _on_colour_reset(self, _button, key) -> None:
+        self._change(key, "none")
+        self._refresh_colour_swatch(key)
 
-    def _refresh_accent_swatch(self) -> None:
+    def _refresh_colour_swatch(self, key: str) -> None:
+        widget = self.widgets.get(key)
+        if not isinstance(widget, Gtk.ColorDialogButton):
+            return
         was_loading, self._loading = self._loading, True
-        colour = self.config.accent or self._palette_accent()
-        self.widgets["accent"].set_rgba(_hex_to_rgba(colour))
+        colour = getattr(self.config, key, "") or self._palette_colours()[key]
+        widget.set_rgba(_hex_to_rgba(colour))
         self._loading = was_loading
 
     # -- preview ----------------------------------------------------------- #

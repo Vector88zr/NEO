@@ -4,7 +4,7 @@
 **Baseline:** v0.1.0 (a single 1352-line `neo_eyes.py`); the program is now
 the `neo/` package with `neo_eyes.py` as its entry point (see README)
 **Owner:** @Vector88zr
-**Last updated:** 2026-12-13
+**Last updated:** 2026-12-21
 
 This document defines what neo-eyes must do before it is called v0.2. It is the
 input for implementation, so every requirement is written to be verifiable:
@@ -136,6 +136,7 @@ sphere behind real eyelids, without leaving the theme system.
 | V8 | P1 | Blinks vary: close and open durations drawn per blink (±15 %), an occasional double blink, and a few milliseconds of lag between the eyes. |
 | V10 | P0 | The pair reads as a small creature: near-circular eyes (`eye_ratio` 1.06), a close-set pair (`spread` 0.05), a large bright emerald iris with a large pupil, soft rounded lids of the eye's own coloured material, and a bright seam when shut. The resting look is cached, so the extra lid surface costs one blit, not a redraw. |
 | V9 | P0 | Lid frames are paced at 30 Hz, and the redesign must not cost more than 1.3× the M3 frame budget in any mode — measured 1.21–1.23× at overlay size and 1.20–1.23× at fullscreen size (see [performance.md](performance.md)). |
+| V11 | P1 | Colour overrides are independent: `accent` tints the iris, `sclera` replaces the eyeball base and `outline` replaces the edge. Each accepts `#rgb`/`#rrggbb`, or `none`/`auto` to return to the theme-derived material; empty values keep the default look byte-for-byte, and the pupil stays dark. |
 
 ## 5. Non-functional requirements
 
@@ -287,7 +288,7 @@ Still open from v0.2: D4 (partial: no idle drift easing), D5, A7, C5–C6; E4 (p
 | M2 — fullscreen | A1–A3, A5–A6, E5, Q1/Q4 decided | AC-1 and AC-2 pass on one output |
 | M3 — life | C3, C4, B4, N1–N7 measured | AC-3 and AC-4 pass; a measurement note is committed ✓ |
 | M4 — the look | V1–V9, contact sheet, measured cost | The eyes read as spheres with real lids at every size; `--selfcheck` holds the invariants ✓ |
-| M5 — polish and ship | A7, F2, docs and README (E4 ✓, F1 ✓, F2 ✓) | Tag `v0.3.0`, autostart documented |
+| M5 — polish and ship | A7, F2, docs and README, colour overrides (E4 ✓, F1 ✓, F2 ✓, V11 ✓) | Tag `v0.3.0`, autostart documented |
 | Later | A8, C5–C6, D5, D7, F3, F4 | — |
 
 ## 11. How to verify
@@ -398,3 +399,13 @@ motion only, the resting look is unchanged. Measurements are restated in
 GTK paint floor had drifted from 2.5 to 3.8 ms/paint between sessions, so the
 frame counts, not the absolute CPU percentages, are what compare across days.
 `overlay` also gained the four corner placements (A9) in this step.
+
+V11 details: `accent`, `sclera` and `outline` are all colour overrides in
+`config.toml`, the CLI and `ctl` (with `none`/`auto` to reset), and all three
+have a colour swatch and auto reset in the panel's Look page. `accent` keeps
+the emerald-first iris material; a custom `sclera` becomes the highlight and
+its shadow is shaded from that same hue instead of the iris; a custom
+`outline` is used as chosen, the pupil keeps the derived dark base, and the
+lids blend the chosen edge. `ctl status` lists each override (`auto` or the
+value), and `--selfcheck` checks the coercion, that the overrides are
+independent, and that a custom sclera reaches the rendered pixel.

@@ -22,8 +22,9 @@ MODES = ("overlay", "fullscreen", "window")
 BACKDROPS = ("glow", "black")
 
 # A preset is a coherent bundle of look, placement and life values. It
-# deliberately leaves theme, accent, monitor, fps, opacity and reduced_motion
-# alone: those are the user's own setup, not part of the creature's shape.
+# deliberately leaves theme, accent, sclera, outline, monitor, fps, opacity
+# and reduced_motion alone: those are the user's own setup, not part of the
+# creature's shape.
 PRESETS = {
     "cute": {
         "size": "360x170", "eye_ratio": 1.06, "spread": 0.05,
@@ -67,6 +68,11 @@ theme = "auto"
 
 # Iris colour override, e.g. "#7dd3fc". Empty = the theme accent.
 accent = ""
+
+# Sclera and outline overrides, e.g. "#f4d7e8" and "#301a24". Empty = the
+# iris-derived mint sclera and deep forest-teal edge.
+sclera = ""
+outline = ""
 
 # Window size in logical pixels.
 size = "360x170"
@@ -133,6 +139,8 @@ monitor = ""
 class Config:
     theme: str = "auto"
     accent: str = ""
+    sclera: str = ""
+    outline: str = ""
     size: str = "360x170"
     eye_ratio: float = 1.06
     spread: float = 0.05
@@ -189,11 +197,13 @@ def _coerce(field_name: str, value):
         if value not in THEME_NAMES:
             raise ValueError(f"unknown theme {value!r}")
         return value
-    if field_name == "accent":
+    if field_name in ("accent", "sclera", "outline"):
         value = str(value).strip()
-        if value and value.lower() not in ("none", "auto"):
-            parse_hex(value)
-        return "" if value.lower() in ("none", "auto") else value
+        lowered = value.lower()
+        if lowered in ("", "none", "auto"):
+            return ""
+        parse_hex(value)
+        return value
     if field_name == "margin":
         return max(0, min(2000, int(value)))
     if field_name == "fps":

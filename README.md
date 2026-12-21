@@ -28,6 +28,9 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
 - **Theme aware**: picks up the Omarchy accent colour and light/dark mode,
   and follows live when you switch themes
 - **Built-in palettes**: `default`, `matrix`, `midnight`, `mono`, `amber`, `rose`
+- **Custom colours**: `accent` tints the iris, `sclera` sets the eye's white
+  and `outline` its edge; each accepts `#rrggbb`/`#rgb`, or `none`/`auto` to
+  return to the theme-derived material
 - **Presets**: `ctl preset cute|minimal|kaiju` sets a coherent bundle of
   shape, placement and life values in one command
 - **Alive**: blinks, snaps its gaze on big pointer jumps, squints when you
@@ -47,9 +50,10 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
   locked or the eye's output is off (DPMS), and resumes without a restart;
   `ctl status` shows `render paused (…)` while stopped
 - **A small settings panel**: `python3 neo_eyes.py panel` opens a GTK 4
-  window with a live preview of the real renderer — theme, accent, shape,
-  placement and life toggles, with Refresh and Quit eyes buttons. Changes
-  apply live when the eyes are running and are saved to the config either way
+  window with a live preview of the real renderer — theme, accent, sclera,
+  outline, shape, placement and life toggles, with Refresh and Quit eyes
+  buttons. Changes apply live when the eyes are running and are saved to the
+  config either way
 - **Lightweight**: cached eye surfaces, a frame clock that only runs while
   something moves, lids paced at 30 Hz, and a surface cut to the eyes
   themselves — measured ~2 % of a core at rest and a few ms per frame while
@@ -110,6 +114,9 @@ change is picked up in about a second:
 
 ```toml
 theme = "matrix"
+accent = ""         # iris tint, e.g. "#7dd3fc"; empty = the theme accent
+sclera = ""         # eye white, e.g. "#f4d7e8"; empty = derived mint
+outline = ""        # eye edge, e.g. "#301a24"; empty = derived teal
 size = "420x200"
 eye_ratio = 1.06
 spread = 0.05
@@ -140,6 +147,9 @@ python3 neo_eyes.py ctl preset minimal # a small, quiet badge
 python3 neo_eyes.py ctl preset kaiju   # giant eyes across the output
 python3 neo_eyes.py ctl theme matrix
 python3 neo_eyes.py ctl accent '#ff2d95'
+python3 neo_eyes.py ctl sclera '#f4d7e8'
+python3 neo_eyes.py ctl outline '#301a24'
+python3 neo_eyes.py ctl sclera none          # back to the derived mint
 python3 neo_eyes.py ctl size 420x200
 python3 neo_eyes.py ctl eye_ratio 1.1
 python3 neo_eyes.py ctl spread 0.2
@@ -172,7 +182,7 @@ window is a normal client (Hyprland tiles it unless you float it), and
 `ctl` writes the value back to the config file, so it survives a restart.
 `neo_eyes.py ctl help` lists every command. A preset changes size, shape,
 placement, mode and the life toggles together; it leaves theme, accent,
-monitor, fps, opacity and reduced_motion alone.
+sclera, outline, monitor, fps, opacity and reduced_motion alone.
 
 The same settings are in a small GTK 4 panel:
 
@@ -181,10 +191,11 @@ python3 neo_eyes.py panel
 ```
 
 It shows a live preview drawn by the real renderer, with three pages —
-**Look** (theme, accent, size, eye ratio, spread, pupil), **Place** (mode,
-position, margin, backdrop) and **Life** (frame rate, opacity, doze delay and
-the behaviour toggles). Changes apply through the control socket while the
-eyes are running, or are written straight to the config when they are not;
+**Look** (theme, accent, sclera, outline, size, eye ratio, spread, pupil),
+**Place** (mode, position, margin, backdrop) and **Life** (frame rate,
+opacity, doze delay and the behaviour toggles). Changes apply through the
+control socket while the eyes are running, or are written straight to the
+config when they are not;
 the footer shows whether the app is running, has **Refresh**, and a power
 button — **Start eyes** launches neo-eyes in the background (detached, like
 nohup), **Quit eyes** stops it. `panel --config PATH` edits another config
@@ -201,6 +212,7 @@ usual toggle or a window rule when you prefer.
 ```sh
 python3 neo_eyes.py --theme matrix --size 420x200 --position center
 python3 neo_eyes.py --eye-ratio 1.1 --spread 0.2 --pupil 0.5
+python3 neo_eyes.py --sclera '#f4d7e8' --outline '#301a24'   # creature colours
 python3 neo_eyes.py --mode fullscreen --interactive   # monitors with eyes
 python3 neo_eyes.py --init-config      # write the default config and exit
 python3 neo_eyes.py --list-themes
@@ -279,6 +291,11 @@ measurements in [docs/performance.md](docs/performance.md).
   checks the pointer's output about 10 times a second and remaps the layer
   surface when it crosses an output boundary; a pinned `monitor` ignores the
   pointer. Hotplug events and resuming from lock/DPMS re-resolve the output.
+- **Colour overrides are independent**: `accent` mixes into the emerald iris
+  material; `sclera` replaces the mint eyeball base and shades its lower stop
+  from its own hue; `outline` replaces the forest edge, while the pupil keeps
+  the derived dark base. Empty values reproduce the theme-derived material
+  exactly.
 - The eye is painted whole — sphere shading, sclera, iris — and then **cut
   open by its own lids**: each margin is an arc of the eye's ellipse anchored
   at the canthi, and the lid surface is a dome of the eye's own emerald, lit
@@ -339,7 +356,7 @@ glances of its own, and a soft bloom when it wakes.
   - [x] R5 — life: breathing pupil, glances, wake/click bloom
   - [x] R6 — docs, perf, sheets, corner placements
 - [x] follow the pointer across monitors and move between them
-- [ ] custom sclera/outline colours, not just the accent
+- [x] custom sclera/outline colours, not just the accent
 - [x] a small settings panel
 - [x] Omarchy autostart hook
 - [x] pause rendering when the session is locked or an output is off (DPMS)

@@ -14,6 +14,7 @@ from pathlib import Path
 import cairo
 
 from . import autostart
+from .colour import parse_hex
 from .config import (MODES, POSITIONS, PRESETS, Config, _coerce,
                      parse_size, preset_values)
 from .geometry import GAZE_MARGIN, eye_shapes, gaze_reach, iris_radius
@@ -136,6 +137,20 @@ def selfcheck(stream=sys.stdout) -> int:
         check(False, "config: backdrop = 'stars' was accepted")
     except ValueError:
         pass
+    # Colour overrides share one path: hex colours are kept, none/auto reset
+    # to the derived material, and nonsense is rejected.
+    for key in ("accent", "sclera", "outline"):
+        check(_coerce(key, "#f4d7e8") == "#f4d7e8"
+              and _coerce(key, "#abc") == "#abc"
+              and _coerce(key, "none") == ""
+              and _coerce(key, "AUTO") == ""
+              and _coerce(key, "  ") == "",
+              f"config: {key} colour override did not coerce")
+        try:
+            _coerce(key, "pinkish")
+            check(False, f"config: {key} = 'pinkish' was accepted")
+        except ValueError:
+            pass
     # Every placement coerces, the four corners included (R6).
     check(all(_coerce("position", name) == name for name in POSITIONS)
           and _coerce("position", "TOP-RIGHT") == "top-right",
@@ -658,6 +673,26 @@ def selfcheck(stream=sys.stdout) -> int:
           and palette.iris_base[1] > 2.0 * palette.iris_base[0],
           f"R4: the iris is not a saturated emerald: {palette.iris_base}")
 
+    # V11: custom sclera and outline colours replace the derived material
+    # independently, keep the pupil dark, and leave the default look intact.
+    default_palette = build_palette(Config(theme="midnight"))
+    custom_sclera = build_palette(Config(theme="midnight", sclera="#f4d7e8"))
+    custom_outline = build_palette(Config(theme="midnight", outline="#3a1020"))
+    check(custom_sclera.sclera_hi == parse_hex("#f4d7e8")
+          and custom_sclera.sclera_lo != custom_sclera.sclera_hi
+          and custom_sclera.outline == default_palette.outline,
+          "V11: the custom sclera did not replace only the sclera")
+    check(custom_outline.outline == parse_hex("#3a1020")
+          and custom_outline.sclera_hi == default_palette.sclera_hi
+          and sum(custom_outline.pupil) < 0.25,
+          "V11: the custom outline did not replace only the edge")
+    both = build_palette(Config(theme="midnight", sclera="#ffd2c2",
+                                outline="#426b9b"))
+    check(both.sclera_hi == parse_hex("#ffd2c2")
+          and both.outline == parse_hex("#426b9b")
+          and both.pupil == custom_outline.pupil,
+          "V11: combining sclera and outline overrides is wrong")
+
     # An open eye: the pupil is big, and the lower iris catches the light.
     view = rest_view()
     open_surface = render(view)
@@ -671,6 +706,20 @@ def selfcheck(stream=sys.stdout) -> int:
     edge = lum(pixel(open_surface, int(left.cx), int(left.cy + left.ry * 0.90))[:3])
     check(edge > 0.55,
           f"R4: the resting eye shows no mint sclera ({edge:.2f})")
+
+    # V11 in pixels: a custom sclera actually reaches the eye's white.
+    red_config = Config(theme="mono", shadow=False, sclera="#ff3b30")
+    red_view = EyesView(red_config, build_palette(red_config), HyprCursor(),
+                        WindowTracker("neo-eyes"))
+    red_view.width, red_view.height = 360.0, 170.0
+    red_view.look = [(0.0, 0.0), (0.0, 0.0)]
+    red_surface = render(red_view)
+    red_left = red_view.shapes()[0]
+    red, green, blue, alpha = pixel(red_surface, int(red_left.cx),
+                                    int(red_left.cy + red_left.ry * 0.90))
+    check(alpha > 0.99 and red > green + 0.10 and red > blue + 0.10,
+          f"V11: the custom sclera is not painted "
+          f"({red:.2f}, {green:.2f}, {blue:.2f})")
 
     # A squint slopes the two lids inwards, mirrored, and never leaks.
     view = rest_view()

@@ -498,7 +498,9 @@ class App:
         self.config = config
         self.view.config = config
 
-        if (config.theme, config.accent) != (old.theme, old.accent):
+        if (config.theme, config.accent, config.sclera, config.outline) != (
+            old.theme, old.accent, old.sclera, old.outline
+        ):
             self.palette = build_palette(config)
             self.view.palette = self.palette
             self.area.queue_draw()
@@ -819,12 +821,12 @@ class App:
             self._set_many(values)
             return f"preset = {arguments[0].lower()} ({len(values)} settings)"
 
-        if command in ("theme", "accent", "size", "eye_ratio", "spread",
-                       "pupil", "max_eye", "position", "margin",
-                       "fps", "opacity", "blink", "wander", "shadow",
-                       "click_through", "mode", "backdrop", "interactive",
-                       "reduced_motion", "sleep_after", "reactive",
-                       "monitor"):
+        if command in ("theme", "accent", "sclera", "outline", "size",
+                       "eye_ratio", "spread", "pupil", "max_eye",
+                       "position", "margin", "fps", "opacity", "blink",
+                       "wander", "shadow", "click_through", "mode",
+                       "backdrop", "interactive", "reduced_motion",
+                       "sleep_after", "reactive", "monitor"):
             if not arguments:
                 return f"error: {command} needs a value"
             raw = " ".join(arguments)
@@ -863,6 +865,9 @@ class App:
         lines = [
             f"{APP_NAME} {VERSION}  (pid {os.getpid()})",
             f"theme     {self.palette.name}",
+            f"accent    {config.accent or 'auto'}",
+            f"sclera    {config.sclera or 'auto'}",
+            f"outline   {config.outline or 'auto'}",
             f"size      {config.size}",
             f"mode      {config.mode} (interactive {'on' if config.interactive else 'off'}"
             f", surface {self.window.get_width()}x{self.window.get_height()})"

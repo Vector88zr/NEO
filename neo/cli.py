@@ -28,6 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="config file (default: %(default)s)")
     parser.add_argument("--theme", choices=THEME_NAMES, help="colour theme")
     parser.add_argument("--accent", help="iris colour, e.g. #7dd3fc")
+    parser.add_argument("--sclera", help="sclera colour override, e.g. #f4d7e8")
+    parser.add_argument("--outline", help="outline colour override, e.g. #301a24")
     parser.add_argument("--size", help="window size, e.g. 360x170")
     parser.add_argument("--eye-ratio", dest="eye_ratio",
                         help="width/height of one eye (0.6 - 3.0)")
@@ -116,11 +118,11 @@ def main(argv: list[str]) -> int:
             log(f"cannot create config: {error}")
 
     overrides: dict = {}
-    for key in ("theme", "accent", "size", "eye_ratio", "spread", "pupil",
-                "max_eye", "position", "margin", "fps", "opacity", "monitor",
-                "blink", "wander", "shadow", "click_through", "mode",
-                "backdrop", "interactive", "reduced_motion", "sleep_after",
-                "reactive"):
+    for key in ("theme", "accent", "sclera", "outline", "size", "eye_ratio",
+                "spread", "pupil", "max_eye", "position", "margin", "fps",
+                "opacity", "monitor", "blink", "wander", "shadow",
+                "click_through", "mode", "backdrop", "interactive",
+                "reduced_motion", "sleep_after", "reactive"):
         value = getattr(arguments, key)
         if value is None:
             continue

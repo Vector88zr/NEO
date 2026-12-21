@@ -15,6 +15,8 @@ HELP = """commands:
   preset <cute|minimal|kaiju>  a coherent bundle of look and life values
   theme <name>            auto | omarchy | default | matrix | midnight | mono | amber | rose
   accent <#rrggbb|none>   override the iris colour
+  sclera <#rrggbb|none>   override the sclera colour
+  outline <#rrggbb|none>  override the outline colour
   size <WxH>              window size in logical pixels
   eye_ratio <0.6-3>       width/height of one eye
   spread <0-0.6>          gap between the eyes, fraction of the width

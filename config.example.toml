@@ -8,6 +8,11 @@ theme = "mono"
 # Iris colour override, e.g. "#7dd3fc". Empty = the theme accent.
 accent = ""
 
+# Sclera and outline colour overrides, e.g. "#f4d7e8" and "#301a24".
+# Empty = the iris-derived mint sclera and forest-teal outline.
+sclera = ""
+outline = ""
+
 # Window size in logical pixels.
 size = "360x170"
 

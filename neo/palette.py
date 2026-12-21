@@ -169,13 +169,21 @@ def build_palette(config: Config) -> Palette:
     iris_base, iris_hi, iris_lo, iris_rim = iris_material(accent)
     # The sclera belongs to the creature, not to the desktop: a milky
     # mint-cream that carries the iris's light instead of the theme's cold
-    # white. This is what stops the eye reading as a glass marble.
-    sclera_hi = mix(mix(iris_hi, (1.0, 1.0, 1.0), 0.78), sclera_hi, 0.06)
-    sclera_lo = mix(sclera_hi, mix(iris_base, iris_hi, 0.65), 0.35)
+    # white. This is what stops the eye reading as a glass marble. A custom
+    # sclera replaces it, shaded from its own colour instead.
+    if config.sclera:
+        sclera_hi = parse_hex(config.sclera)
+        sclera_lo = mix(sclera_hi, shade(sclera_hi, 0.72), 0.55)
+    else:
+        sclera_hi = mix(mix(iris_hi, (1.0, 1.0, 1.0), 0.78), sclera_hi, 0.06)
+        sclera_lo = mix(sclera_hi, mix(iris_base, iris_hi, 0.65), 0.35)
     # The edge is a deep forest-teal, never the theme's navy or black, and
     # the lids are made of the eye's own material: a soft dome that shades
-    # the eyeball, a lit crown, and a bright mint margin.
-    outline = shade(mix(outline, iris_lo, 0.55), 0.80)
+    # the eyeball, a lit crown, and a bright mint margin. A custom outline is
+    # used as chosen; the pupil keeps the derived dark edge so it stays
+    # near-black whatever the outline colour is.
+    derived_outline = shade(mix(outline, iris_lo, 0.55), 0.80)
+    outline = parse_hex(config.outline) if config.outline else derived_outline
     lid_lo = shade(mix(iris_base, outline, 0.38), 0.60)
     lid_hi = mix(lid_lo, mix(iris_hi, sclera_hi, 0.25), 0.45)
     lid_edge = mix(iris_hi, (1.0, 1.0, 1.0), 0.30)
@@ -190,7 +198,7 @@ def build_palette(config: Config) -> Palette:
         sclera_hi=sclera_hi,
         sclera_lo=sclera_lo,
         outline=outline,
-        pupil=shade(outline, 0.55),
+        pupil=shade(derived_outline, 0.55),
         lid_hi=lid_hi,
         lid_lo=lid_lo,
         lid_edge=lid_edge,
