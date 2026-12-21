@@ -14,40 +14,83 @@ from .util import log
 if TYPE_CHECKING:  # config imports this module for the theme names
     from .config import Config
 
-BUILTIN_THEMES = {
-    "default": ("#4aa3ff", "#ffffff", "#e6eef8", "#0b1220"),
-    "matrix": ("#5dff9b", "#f2fff6", "#cfe9d9", "#04120a"),
-    "midnight": ("#8b9cff", "#f4f6ff", "#d9def7", "#090c1c"),
-    "mono": ("#cfcfcf", "#ffffff", "#e4e4e4", "#101010"),
-    "amber": ("#ffb454", "#fff9f0", "#f0e3cd", "#1b1206"),
-    "rose": ("#ff6f9c", "#fff6f8", "#f4dde4", "#1c0a10"),
-}
-THEME_NAMES = ("auto", "omarchy", *BUILTIN_THEMES)
 
 # NEO's iris is emerald first; a theme tints it instead of replacing it.
 EMERALD = (0.06, 0.68, 0.32)
 IRIS_ACCENT = 0.12       # how much of the theme accent reaches the iris
 IRIS_ACCENT_NEUTRAL = 0.50   # grey themes keep more of their own colour
+OMARCHY_TINT = 0.40      # desktop accents are mixed deeper so switches read
 
 
-def iris_material(accent):
-    """Return (base, inner light, deep edge, bounce light) for the iris.
+@dataclass(frozen=True, slots=True)
+class Theme:
+    """A colour scheme for the whole creature.
 
-    The accent is mixed *into* the emerald, so every theme still reads as
-    NEO. A near-grey accent (``mono``) would vanish under the 12% mix, so it
-    keeps a much larger share and the iris becomes a pale mineral green.
+    ``accent`` is the theme's signature colour and the default iris tint.
+    A legacy theme leaves ``iris`` and ``sclera`` empty: the iris is emerald
+    mixed with ``accent`` and the sclera is mint-cream derived from it. A
+    full theme names its own iris base and sclera highlight so each palette
+    has a distinct material, while the pupil, lids and seam are still derived
+    by the same rules. ``sclera_hint`` keeps the original subtle desktop tint
+    for the derived sclera.
     """
-    keep = IRIS_ACCENT_NEUTRAL if saturation(accent) < 0.18 else IRIS_ACCENT
-    base = mix(EMERALD, accent, keep)
+
+    accent: str
+    outline: str
+    iris: str | None = None
+    sclera: str | None = None
+    sclera_hint: str | None = None
+    tint: float = IRIS_ACCENT
+
+
+BUILTIN_THEMES = {
+    # NEO's original emerald creature; kept byte-for-byte as the default.
+    "default": Theme("#4aa3ff", "#0b1220", sclera_hint="#ffffff"),
+    # Classic palettes, each now with its own eye material.
+    "matrix": Theme("#39ff88", "#03160c", iris="#22d96a", sclera="#d9ffe8"),
+    "midnight": Theme("#6c7bff", "#070a24", iris="#4f63f0", sclera="#e6e8ff"),
+    "mono": Theme("#c9c9c9", "#151515", iris="#aeb9b4", sclera="#f3f3f3"),
+    "amber": Theme("#ff9d2e", "#2a1303", iris="#ff9424", sclera="#fff1dc"),
+    "rose": Theme("#ff5f93", "#2b0816", iris="#ff5c8f", sclera="#fff0f5"),
+    # Iranian deities: sun, water, rain, fire, victory and earth.
+    "mehr": Theme("#ffc247", "#3a2105", iris="#ffc23d", sclera="#fff6d9"),
+    "anahita": Theme("#37d6e6", "#042730", iris="#2cc9e0", sclera="#e8fbff"),
+    "tishtar": Theme("#8fc7ff", "#0a1a36", iris="#86bcff", sclera="#f1f7ff"),
+    "azar": Theme("#ff6a2b", "#2b0a04", iris="#ff5a24", sclera="#fff0e2"),
+    "bahram": Theme("#ff3d68", "#30060f", iris="#f03560", sclera="#ffecef"),
+    "sepandarmaz": Theme("#a97dff", "#1b0a30", iris="#9b6bff",
+                         sclera="#f3eeff"),
+}
+THEME_NAMES = ("auto", "omarchy", *BUILTIN_THEMES)
+
+
+def _material_from_base(base):
     light = mix(base, (1.0, 1.0, 1.0), 0.38)
     return (
         base,
         light,
         shade(mix(base, (0.0, 0.0, 0.0), 0.22), 0.36),
         # The rim light is the iris's own light, not a wash of the accent:
-        # a mint-white that keeps the creature green in every theme.
+        # a pastel of the iris that keeps the creature cohesive in every theme.
         mix(light, (1.0, 1.0, 1.0), 0.35),
     )
+
+
+def iris_material(accent, base=None, keep=None):
+    """Return (base, inner light, deep edge, bounce light) for the iris.
+
+    With no explicit base the accent is mixed *into* the emerald, so the
+    legacy and Omarchy palettes still read as NEO. A near-grey accent
+    (``mono``) would vanish under a 12% mix, so it keeps a larger share and
+    the iris becomes a pale mineral green. A full theme passes its own base
+    colour instead and the same light/shade rules are applied.
+    """
+    if base is not None:
+        return _material_from_base(base)
+    if keep is None:
+        keep = (IRIS_ACCENT_NEUTRAL if saturation(accent) < 0.18
+                else IRIS_ACCENT)
+    return _material_from_base(mix(EMERALD, accent, keep))
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,46 +186,73 @@ def _omarchy_base(colors: dict):
 
 def build_palette(config: Config) -> Palette:
     name = config.theme
-    base = None
+    resolved = None
     if name in ("auto", "omarchy"):
         colors = _omarchy_colors()
         if colors:
             accent, sclera_hi, sclera_lo, outline = _omarchy_base(colors)
-            base = (accent, sclera_hi, sclera_lo, outline)
+            resolved = {
+                "accent": accent,
+                "outline": outline,
+                "iris": None,
+                "sclera": None,
+                "sclera_hint": sclera_hi,
+                "tint": OMARCHY_TINT,
+            }
             name = "omarchy"
         elif name == "omarchy":
             log("no Omarchy theme found, falling back to the default palette")
-    if base is None:
-        accent, sclera_hi, sclera_lo, outline = BUILTIN_THEMES.get(
-            name, BUILTIN_THEMES["default"]
-        )
-        accent = parse_hex(accent)
-        sclera_hi = parse_hex(sclera_hi)
-        sclera_lo = parse_hex(sclera_lo)
-        outline = parse_hex(outline)
-        base = (accent, sclera_hi, sclera_lo, outline)
+    if resolved is None:
+        theme = BUILTIN_THEMES.get(name, BUILTIN_THEMES["default"])
         if name not in BUILTIN_THEMES:
             name = "default"
-    if config.accent:
-        base = (parse_hex(config.accent), *base[1:])
-    accent, sclera_hi, sclera_lo, outline = base
-    iris_base, iris_hi, iris_lo, iris_rim = iris_material(accent)
+        resolved = {
+            "accent": parse_hex(theme.accent),
+            "outline": parse_hex(theme.outline),
+            "iris": parse_hex(theme.iris) if theme.iris else None,
+            "sclera": parse_hex(theme.sclera) if theme.sclera else None,
+            "sclera_hint": (parse_hex(theme.sclera_hint)
+                            if theme.sclera_hint else (1.0, 1.0, 1.0)),
+            "tint": theme.tint,
+        }
+
+    accent = parse_hex(config.accent) if config.accent else resolved["accent"]
+    if resolved["iris"] is not None:
+        iris_base = resolved["iris"]
+        if config.accent:
+            # A custom accent tints a full theme's iris instead of replacing
+            # its material outright.
+            iris_base = mix(iris_base, accent, 0.55)
+        iris_base, iris_hi, iris_lo, iris_rim = iris_material(
+            accent, base=iris_base)
+    else:
+        tint = resolved["tint"]
+        keep = (IRIS_ACCENT_NEUTRAL if saturation(accent) < 0.18
+                else tint)
+        iris_base, iris_hi, iris_lo, iris_rim = iris_material(
+            accent, keep=keep)
+
     # The sclera belongs to the creature, not to the desktop: a milky
-    # mint-cream that carries the iris's light instead of the theme's cold
-    # white. This is what stops the eye reading as a glass marble. A custom
-    # sclera replaces it, shaded from its own colour instead.
+    # cream that carries the iris's light instead of the theme's cold
+    # white. This is what stops the eye reading as a glass marble. A full
+    # theme names its own highlight; a custom sclera replaces it, shaded
+    # from its own colour instead.
     if config.sclera:
         sclera_hi = parse_hex(config.sclera)
         sclera_lo = mix(sclera_hi, shade(sclera_hi, 0.72), 0.55)
-    else:
-        sclera_hi = mix(mix(iris_hi, (1.0, 1.0, 1.0), 0.78), sclera_hi, 0.06)
+    elif resolved["sclera"] is not None:
+        sclera_hi = resolved["sclera"]
         sclera_lo = mix(sclera_hi, mix(iris_base, iris_hi, 0.65), 0.35)
-    # The edge is a deep forest-teal, never the theme's navy or black, and
-    # the lids are made of the eye's own material: a soft dome that shades
-    # the eyeball, a lit crown, and a bright mint margin. A custom outline is
-    # used as chosen; the pupil keeps the derived dark edge so it stays
-    # near-black whatever the outline colour is.
-    derived_outline = shade(mix(outline, iris_lo, 0.55), 0.80)
+    else:
+        sclera_hi = mix(mix(iris_hi, (1.0, 1.0, 1.0), 0.78),
+                        resolved["sclera_hint"], 0.06)
+        sclera_lo = mix(sclera_hi, mix(iris_base, iris_hi, 0.65), 0.35)
+    # The edge is a deep shade of the theme's outline, and the lids are made
+    # of the eye's own material: a soft dome that shades the eyeball, a lit
+    # crown, and a bright margin. A custom outline is used as chosen; the
+    # pupil keeps the derived dark edge so it stays near-black whatever the
+    # outline colour is.
+    derived_outline = shade(mix(resolved["outline"], iris_lo, 0.55), 0.80)
     outline = parse_hex(config.outline) if config.outline else derived_outline
     lid_lo = shade(mix(iris_base, outline, 0.38), 0.60)
     lid_hi = mix(lid_lo, mix(iris_hi, sclera_hi, 0.25), 0.45)

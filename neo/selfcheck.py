@@ -21,7 +21,7 @@ from .geometry import GAZE_MARGIN, eye_shapes, gaze_reach, iris_radius
 from .hyprland import HyprCursor, WindowTracker
 from .monitors import (connector, follows_pointer, geometry_contains,
                        monitor_at_point, monitor_by_name, same_monitor)
-from .palette import build_palette
+from .palette import BUILTIN_THEMES, THEME_NAMES, build_palette
 from .power import (REASON_LOCKED, REASON_OUTPUT_OFF, pause_reason,
                     parse_locked)
 from .view import EyesView
@@ -135,6 +135,14 @@ def selfcheck(stream=sys.stdout) -> int:
     try:
         _coerce("backdrop", "stars")
         check(False, "config: backdrop = 'stars' was accepted")
+    except ValueError:
+        pass
+    check(all(_coerce("theme", name) == name for name in THEME_NAMES)
+          and _coerce("theme", "MEHR") == "mehr",
+          "config: a theme name did not coerce")
+    try:
+        _coerce("theme", "unknown-theme")
+        check(False, "config: theme = 'unknown-theme' was accepted")
     except ValueError:
         pass
     # Colour overrides share one path: hex colours are kept, none/auto reset
@@ -648,7 +656,7 @@ def selfcheck(stream=sys.stdout) -> int:
     # R4: the creature pass. The iris fills the eye, the pupil fills the
     # iris, the sclera is mint and the hood is emerald; a resting eye is lit
     # from below. These are the proportions the look is tuned against.
-    config = Config(theme="midnight")
+    config = Config(theme="default")
     palette = build_palette(config)
     view = rest_view()
     left = view.shapes()[0]
@@ -692,6 +700,41 @@ def selfcheck(stream=sys.stdout) -> int:
           and both.outline == parse_hex("#426b9b")
           and both.pupil == custom_outline.pupil,
           "V11: combining sclera and outline overrides is wrong")
+
+    # V12: the theme redesign. Every built-in palette has its own coherent
+    # material, the Iranian-deity themes are present, and the default keeps
+    # NEO's emerald creature.
+    deity_themes = ("mehr", "anahita", "tishtar", "azar", "bahram",
+                    "sepandarmaz")
+    check(all(name in BUILTIN_THEMES for name in deity_themes),
+          "V12: the Iranian-deity themes are missing")
+    seen_irises = set()
+    for name in BUILTIN_THEMES:
+        theme_palette = build_palette(Config(theme=name))
+        seen_irises.add(tuple(round(channel, 4)
+                              for channel in theme_palette.iris_base))
+        check(theme_palette.name == name
+              and lum(theme_palette.sclera_hi) > 0.70
+              and lum(theme_palette.pupil) < 0.12
+              and lum(theme_palette.seam) > lum(theme_palette.lid_hi)
+              and lum(theme_palette.lid_lo) < 0.38,
+              f"V12: theme {name!r} has an incoherent material")
+    check(len(seen_irises) == len(BUILTIN_THEMES),
+          "V12: two built-in themes share the same iris material")
+    default_iris = build_palette(Config(theme="default")).iris_base
+    check(default_iris[1] > 0.45
+          and default_iris[1] > 2.0 * default_iris[0],
+          f"V12: the default theme lost its emerald iris: {default_iris}")
+    for name in deity_themes:
+        theme_palette = build_palette(Config(theme=name))
+        check(theme_palette.iris_base != default_iris,
+              f"V12: deity theme {name!r} does not have its own iris")
+    anahita = build_palette(Config(theme="anahita"))
+    tinted = build_palette(Config(theme="anahita", accent="#ff2d95"))
+    check(tinted.iris_base != anahita.iris_base
+          and tinted.sclera_hi == anahita.sclera_hi
+          and tinted.outline != anahita.outline,
+          "V12: a custom accent did not tint a full theme's iris")
 
     # An open eye: the pupil is big, and the lower iris catches the light.
     view = rest_view()

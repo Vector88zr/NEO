@@ -26,8 +26,14 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
   stage pure black
 - **Click-through overlay**: transparent, always on top, never in the way
 - **Theme aware**: picks up the Omarchy accent colour and light/dark mode,
-  and follows live when you switch themes
-- **Built-in palettes**: `default`, `matrix`, `midnight`, `mono`, `amber`, `rose`
+  mixing it deeper into the iris so a desktop theme switch reads clearly, and
+  follows live when you switch themes
+- **Built-in palettes**: six classic themes (`default`, `matrix`, `midnight`,
+  `mono`, `amber`, `rose`) and six Iranian-deity themes — `mehr` (Mithra, sun
+  and covenant, gold), `anahita` (waters, turquoise), `tishtar` (rain and
+  stars, ice blue), `azar` (sacred fire, ember), `bahram` (victory, ruby) and
+  `sepandarmaz` (earth and devotion, amethyst). Each theme carries its own
+  iris, sclera and edge material
 - **Custom colours**: `accent` tints the iris, `sclera` sets the eye's white
   and `outline` its edge; each accepts `#rrggbb`/`#rgb`, or `none`/`auto` to
   return to the theme-derived material
@@ -38,12 +44,12 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
   stillness (any movement wakes it within 200 ms). While it is still it keeps
   breathing — a slow pupil swell every 8–15 seconds — glances around and then
   comes back to you, and wakes with a soft bloom of light
-- **A small creature, not a cartoon**: near-circular eyes with a mint-cream
-  sclera, an emerald iris that fills most of the opening, a huge near-black
-  pupil, a deep forest-teal edge and soft emerald lids of the eye's own
-  material — no hood at all while the eye is open, so it reads as a clean
-  round creature, and a bright, smiling seam when shut. A blink masks the eye
-  instead of squashing it, so the iris stays round
+- **A small creature, not a cartoon**: near-circular eyes with a cream
+  sclera, a large bright iris (emerald in the default theme) that fills most
+  of the opening, a huge near-black pupil, a deep coloured edge and soft lids
+  of the eye's own material — no hood at all while the eye is open, so it
+  reads as a clean round creature, and a bright, smiling seam when shut. A
+  blink masks the eye instead of squashing it, so the iris stays round
 - **Change it while it runs**: edit the config (applied within a second) or
   talk to the running instance with `ctl`
 - **Pauses when you are away**: stops its frame clock while the session is
@@ -113,10 +119,10 @@ Everything can be changed at runtime. Edit the config file and save — the
 change is picked up in about a second:
 
 ```toml
-theme = "matrix"
+theme = "matrix"    # classic or deity: see `--list-themes`
 accent = ""         # iris tint, e.g. "#7dd3fc"; empty = the theme accent
-sclera = ""         # eye white, e.g. "#f4d7e8"; empty = derived mint
-outline = ""        # eye edge, e.g. "#301a24"; empty = derived teal
+sclera = ""         # eye white, e.g. "#f4d7e8"; empty = the theme sclera
+outline = ""        # eye edge, e.g. "#301a24"; empty = the theme edge
 size = "420x200"
 eye_ratio = 1.06
 spread = 0.05
@@ -146,10 +152,11 @@ python3 neo_eyes.py ctl preset cute    # the default creature, overlay top
 python3 neo_eyes.py ctl preset minimal # a small, quiet badge
 python3 neo_eyes.py ctl preset kaiju   # giant eyes across the output
 python3 neo_eyes.py ctl theme matrix
+python3 neo_eyes.py ctl theme anahita    # a deity palette
 python3 neo_eyes.py ctl accent '#ff2d95'
 python3 neo_eyes.py ctl sclera '#f4d7e8'
 python3 neo_eyes.py ctl outline '#301a24'
-python3 neo_eyes.py ctl sclera none          # back to the derived mint
+python3 neo_eyes.py ctl sclera none          # back to the theme sclera
 python3 neo_eyes.py ctl size 420x200
 python3 neo_eyes.py ctl eye_ratio 1.1
 python3 neo_eyes.py ctl spread 0.2
@@ -184,6 +191,14 @@ window is a normal client (Hyprland tiles it unless you float it), and
 placement, mode and the life toggles together; it leaves theme, accent,
 sclera, outline, monitor, fps, opacity and reduced_motion alone.
 
+`default` keeps NEO's original emerald creature. The other full themes name
+their own iris base, sclera highlight and edge, while the pupil, lids and
+seam are derived by the same rules. `auto` and `omarchy` follow the desktop
+theme and mix its accent deeper into the emerald iris; the deity themes are
+named after Iranian yazatas: `mehr` (Mithra), `anahita` (waters), `tishtar`
+(rain and stars), `azar` (sacred fire), `bahram` (victory) and `sepandarmaz`
+(earth and devotion). `python3 neo_eyes.py --list-themes` prints every name.
+
 The same settings are in a small GTK 4 panel:
 
 ```sh
@@ -211,6 +226,7 @@ usual toggle or a window rule when you prefer.
 
 ```sh
 python3 neo_eyes.py --theme matrix --size 420x200 --position center
+python3 neo_eyes.py --theme anahita --size 420x200 --position center
 python3 neo_eyes.py --eye-ratio 1.1 --spread 0.2 --pupil 0.5
 python3 neo_eyes.py --sclera '#f4d7e8' --outline '#301a24'   # creature colours
 python3 neo_eyes.py --mode fullscreen --interactive   # monitors with eyes
@@ -233,7 +249,7 @@ neo/
   cli.py          argument parsing and startup
   app.py          the window, the layer surface, the idle loop and the socket
   config.py       settings, the TOML file, live updates and overrides
-  palette.py      themes and the iris material (emerald first, accent-tinted)
+  palette.py      themes and their eye material (classic and deity palettes)
   geometry.py     the layout: one pure function from a size to two eyes
   view.py         state, gaze, blinking and the frame tick
   render.py       the painting: sprite caches, masked lids, iris detail
@@ -292,15 +308,19 @@ measurements in [docs/performance.md](docs/performance.md).
   checks the pointer's output about 10 times a second and remaps the layer
   surface when it crosses an output boundary; a pinned `monitor` ignores the
   pointer. Hotplug events and resuming from lock/DPMS re-resolve the output.
-- **Colour overrides are independent**: `accent` mixes into the emerald iris
-  material; `sclera` replaces the mint eyeball base and shades its lower stop
-  from its own hue; `outline` replaces the forest edge, while the pupil keeps
-  the derived dark base. Empty values reproduce the theme-derived material
-  exactly.
+- **Themes are materials**: `default` keeps NEO's emerald iris and mint-cream
+  sclera; the other built-ins name their own iris base, sclera highlight and
+  edge, and the pupil, lids and seam are derived from them by the same rules.
+  `auto`/`omarchy` mixes the desktop accent deeper into the emerald so theme
+  switches read. `accent`, `sclera` and `outline` override the chosen theme
+  independently: `accent` tints the iris (mixing into a full theme's base),
+  `sclera` replaces the eyeball base and shades its lower stop from its own
+  hue, and `outline` replaces the edge, while the pupil keeps the derived dark
+  base. Empty values reproduce the theme-derived material exactly.
 - The eye is painted whole — sphere shading, sclera, iris — and then **cut
   open by its own lids**: each margin is an arc of the eye's ellipse anchored
-  at the canthi, and the lid surface is a dome of the eye's own emerald, lit
-  on its crown with a mint rim. While the eye is open there is no lid at all,
+  at the canthi, and the lid surface is a dome of the eye's own iris-coloured
+  material, lit on its crown with a bright rim. While the eye is open there is no lid at all,
   so it reads as a clean round opening; when the lids meet the margin becomes
   a bright, smiling seam. A blink is therefore a mask over a round iris, never
   a vertical squash.
@@ -359,6 +379,7 @@ wakes — is included in this release.
   - [x] R6 — docs, perf, sheets, corner placements
 - [x] follow the pointer across monitors and move between them
 - [x] custom sclera/outline colours, not just the accent
+- [x] theme/tint redesign and Iranian-deity palettes
 - [x] a small settings panel
 - [x] Omarchy autostart hook
 - [x] pause rendering when the session is locked or an output is off (DPMS)

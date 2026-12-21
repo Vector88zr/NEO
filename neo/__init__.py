@@ -6,7 +6,7 @@ the pointer.  The package is split by concern:
     bootstrap   preload gtk4-layer-shell before Gtk (link order)
     cli, app    the command line, the window and the layer surface
     config      settings, the TOML file, live updates and overrides
-    palette     themes and the iris material
+    palette     themes and their eye material
     geometry    the layout: one pure function from a size to two eyes
     monitors    output matching and pointer-to-monitor lookup
     power       pause rendering while the session is locked or output is off

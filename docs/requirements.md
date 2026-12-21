@@ -1,6 +1,6 @@
 # neo-eyes — Requirements
 
-**Document status:** shipped, v0.3.0 (M1–M5; includes the R1–R6 creature pass)
+**Document status:** shipped, v0.3.0 (M1–M5; includes the R1–R6 creature pass and the V12 theme pass)
 **Baseline:** v0.1.0 (a single 1352-line `neo_eyes.py`); the program is now
 the `neo/` package with `neo_eyes.py` as its entry point (see README)
 **Owner:** @Vector88zr
@@ -129,15 +129,16 @@ sphere behind real eyelids, without leaving the theme system.
 |----|-----|-------------|
 | V1 | P0 | The eyeball reads as a sphere: a broad specular on the upper left, light falling away towards every edge rather than only the bottom, and a little iris colour bouncing into the lower lid. |
 | V2 | P0 | The iris carries the identity: it fills 82 % of the eye height and the pupil 60 % of the iris; a bright ring just outside the pupil, tapered radial fibres, a collarette, a few crypts, a thin limbal rim and two soft highlights. Below a 16 px iris radius the texture is dropped, so small eyes stay clean instead of noisy. |
-| V3 | P0 | The emerald identity survives the theme system: an accent is always mixed *into* the emerald base rather than replacing it, so every palette still reads as NEO. |
+| V3 | P0 | The default and Omarchy palettes keep NEO's emerald identity: an accent is mixed *into* the emerald base rather than replacing it. Full built-in themes name their own iris material, but the same sphere, pupil, lid and seam rules keep every palette reading as NEO. |
 | V4 | P0 | Eyelids follow the eyeball. A margin is an arc of the eye's own ellipse, anchored at the canthi; the lid surface is a dome of the eye's own dark emerald, lit on its crown, resting a little over the top of the iris and finished with a dark lash line — no skin, no face, no eyebrows. |
 | V5 | P0 | A blink is a mask, never a squash: the iris stays round, both margins reach the midline together, and a shut eye shows no iris or pupil at all. |
 | V6 | P0 | A completed blink returns to the resting frame byte for byte, and no state paints a pixel outside the eye bounds. |
 | V7 | P0 | Blink, doze and squint share one lid pose with different weights: a blink moves both lids, a squint narrows symmetrically, and doze drops mostly the upper lid. A crease appears as the lid travels and a shut eye gets a bright, bowed seam that tapers into the canthi, not a ruler line. |
 | V8 | P1 | Blinks vary: close and open durations drawn per blink (±15 %), an occasional double blink, and a few milliseconds of lag between the eyes. |
-| V10 | P0 | The pair reads as a small creature: near-circular eyes (`eye_ratio` 1.06), a close-set pair (`spread` 0.05), a large bright emerald iris with a large pupil, soft rounded lids of the eye's own coloured material, and a bright seam when shut. The resting look is cached, so the extra lid surface costs one blit, not a redraw. |
+| V10 | P0 | The pair reads as a small creature: near-circular eyes (`eye_ratio` 1.06), a close-set pair (`spread` 0.05), a large bright iris (emerald in the default theme) with a large pupil, soft rounded lids of the eye's own coloured material, and a bright seam when shut. The resting look is cached, so the extra lid surface costs one blit, not a redraw. |
 | V9 | P0 | Lid frames are paced at 30 Hz, and the redesign must not cost more than 1.3× the M3 frame budget in any mode — measured 1.21–1.23× at overlay size and 1.20–1.23× at fullscreen size (see [performance.md](performance.md)). |
 | V11 | P1 | Colour overrides are independent: `accent` tints the iris, `sclera` replaces the eyeball base and `outline` replaces the edge. Each accepts `#rgb`/`#rrggbb`, or `none`/`auto` to return to the theme-derived material; empty values keep the default look byte-for-byte, and the pupil stays dark. |
+| V12 | P1 | Themes are complete materials: `default` stays the emerald creature; the classic palettes and six Iranian-deity palettes (`mehr`, `anahita`, `tishtar`, `azar`, `bahram`, `sepandarmaz`) each name an iris base, sclera highlight and edge, with pupil, lids and seam derived by the same rules. Every theme builds a bright sclera, dark pupil, lit seam and a distinct iris; a custom `accent` still tints a full theme's iris. `auto`/`omarchy` mixes the desktop accent deeper into the emerald so theme switches read. |
 
 ## 5. Non-functional requirements
 
@@ -283,7 +284,8 @@ control sockets).
 Deferred after `v0.3.0`: A8 (all outputs), C5–C6 (title-bar glance and
 curious tilt), D5 (`single`/`grid` compositions), D7 (blush and lashes) and
 F3 (AUR packaging). A7, E4, F1, F2, F4 and V11 have landed; D4's idle-drift
-easing note is superseded by the R5 glance saccades.
+easing note is superseded by the R5 glance saccades, and V12 (theme redesign
+and Iranian-deity palettes) landed after the `v0.3.0` tag.
 
 ## 10. Milestones
 
@@ -300,7 +302,7 @@ easing note is superseded by the R5 glance saccades.
 
 - Visual: `python3 tools/contact_sheet.py` renders every size and lid state
   at 1:1 into `docs/screenshots/` (size ramp, overlay states, fullscreen
-  states, three palettes, the window stage and the breath/bloom) — the manual
+  states, classic and Iranian-deity palettes, the window stage and the breath/bloom) — the manual
   half of AC-5, and the sheet that has to be reviewed before the look is
   called done. The design review script under
   `.opencode/skills/neo-creature-design/scripts/` renders the same look at 2×
@@ -395,7 +397,7 @@ paints outside the eye.
 
 R6 details: the pass closes with the sheets and the numbers.
 `tools/contact_sheet.py` regenerates every sheet in `docs/screenshots/` (size
-ramp, overlay states, fullscreen states, three palettes, the window stage)
+ramp, overlay states, fullscreen states, classic and deity palettes, the window stage)
 and now also `life.png` (rest, a breath at its peak, the bloom on glow and on
 black); the design review script adds `life-grid.png`. Running the whole set
 against the R6 tree reproduces the R4 sheets byte-for-byte — the life work is
@@ -407,13 +409,26 @@ frame counts, not the absolute CPU percentages, are what compare across days.
 
 V11 details: `accent`, `sclera` and `outline` are all colour overrides in
 `config.toml`, the CLI and `ctl` (with `none`/`auto` to reset), and all three
-have a colour swatch and auto reset in the panel's Look page. `accent` keeps
-the emerald-first iris material; a custom `sclera` becomes the highlight and
+have a colour swatch and auto reset in the panel's Look page. `accent` tints the iris (mixing into the emerald base in the legacy and
+Omarchy palettes, or into a full theme's iris base); a custom `sclera` becomes the highlight and
 its shadow is shaded from that same hue instead of the iris; a custom
 `outline` is used as chosen, the pupil keeps the derived dark base, and the
 lids blend the chosen edge. `ctl status` lists each override (`auto` or the
 value), and `--selfcheck` checks the coercion, that the overrides are
 independent, and that a custom sclera reaches the rendered pixel.
+
+V12 details (2026-12-21): `Theme` in `neo/palette.py` now carries optional
+`iris`, `sclera` and `sclera_hint` fields alongside `accent` and `outline`.
+`default` keeps the original derivation byte-for-byte; the five classic
+palettes (`matrix`, `midnight`, `mono`, `amber`, `rose`) and the six
+Iranian-deity palettes (`mehr`, `anahita`, `tishtar`, `azar`, `bahram`,
+`sepandarmaz`) name their own material. The pupil, lids and seam remain
+derived, so custom colour overrides keep working unchanged. `auto`/`omarchy`
+uses a deeper accent mix (`OMARCHY_TINT`) while staying emerald-rooted.
+`--selfcheck` checks every theme builds a coherent material, the deity themes
+are present, their irises are distinct and a custom accent tints a full
+theme's iris. `docs/screenshots/themes.png` and `deities.png` are rendered by
+`tools/contact_sheet.py`.
 
 M5 details (2026-12-21): the polish and ship pass closes the release with tag
 `v0.3.0`. The version reported by `--version` and `ctl status` is `0.3.0`; the

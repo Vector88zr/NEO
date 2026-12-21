@@ -63,14 +63,15 @@ CONFIG_TEMPLATE = '''# neo-eyes configuration
 # Save the file to apply changes live, or use:  neo_eyes.py ctl <command>
 
 # "auto" follows the Omarchy theme. Others: omarchy, default, matrix,
-# midnight, mono, amber, rose.
+# midnight, mono, amber, rose, mehr, anahita, tishtar, azar, bahram,
+# sepandarmaz.
 theme = "auto"
 
 # Iris colour override, e.g. "#7dd3fc". Empty = the theme accent.
 accent = ""
 
 # Sclera and outline overrides, e.g. "#f4d7e8" and "#301a24". Empty = the
-# iris-derived mint sclera and deep forest-teal edge.
+# theme-derived sclera and edge.
 sclera = ""
 outline = ""
 

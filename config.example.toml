@@ -2,14 +2,15 @@
 # Save the file to apply changes live, or use:  neo_eyes.py ctl <command>
 
 # "auto" follows the Omarchy theme. Others: omarchy, default, matrix,
-# midnight, mono, amber, rose.
+# midnight, mono, amber, rose, mehr, anahita, tishtar, azar, bahram,
+# sepandarmaz.
 theme = "mono"
 
 # Iris colour override, e.g. "#7dd3fc". Empty = the theme accent.
 accent = ""
 
 # Sclera and outline colour overrides, e.g. "#f4d7e8" and "#301a24".
-# Empty = the iris-derived mint sclera and forest-teal outline.
+# Empty = the theme-derived sclera and edge.
 sclera = ""
 outline = ""
 

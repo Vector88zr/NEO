@@ -6,14 +6,17 @@ import socket
 import sys
 
 from . import APP_NAME
+from .palette import THEME_NAMES
 from .paths import CONTROL_SOCKET
 
 
 
-HELP = """commands:
+THEME_LIST = " | ".join(THEME_NAMES)
+
+HELP = f"""commands:
   status                  show the current settings and state
   preset <cute|minimal|kaiju>  a coherent bundle of look and life values
-  theme <name>            auto | omarchy | default | matrix | midnight | mono | amber | rose
+  theme <name>            {THEME_LIST}
   accent <#rrggbb|none>   override the iris colour
   sclera <#rrggbb|none>   override the sclera colour
   outline <#rrggbb|none>  override the outline colour

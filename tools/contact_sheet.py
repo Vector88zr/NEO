@@ -31,7 +31,7 @@ STATES = [
 SIZES = [(80, 60), (110, 64), (170, 90), (240, 120), (360, 170), (798, 296)]
 
 
-def make(size, theme="midnight", **kwargs):
+def make(size, theme="default", **kwargs):
     config = Config(theme=theme, **kwargs)
     view = EyesView(config, build_palette(config), HyprCursor(),
                        WindowTracker("neo-eyes"))
@@ -49,7 +49,7 @@ def paint(view, size):
     return surface
 
 
-def picture(size, theme="midnight", **state):
+def picture(size, theme="default", **state):
     view = make(size, theme)
     view.openness_eyes = [state.get("openness", 1.0)] * 2
     view.openness = view.openness_eyes[0]
@@ -60,7 +60,7 @@ def picture(size, theme="midnight", **state):
     return paint(view, size)
 
 
-def scene_picture(size, theme="midnight", backdrop="glow", **state):
+def scene_picture(size, theme="default", backdrop="glow", **state):
     """Window mode with its stage: an opaque frame, 1:1."""
     view = make(size, theme, mode="window", backdrop=backdrop)
     view.openness_eyes = [state.get("openness", 1.0)] * 2
@@ -99,7 +99,7 @@ def sheet_sizes(path):
     width = sum(size[0] for size in SIZES) + pad * (len(SIZES) + 1)
     height = max(size[1] for size in SIZES) + head + pad
     out, cr = blank(width, height)
-    label(cr, pad, 22, "neo-eyes · size ramp · midnight · open", 14)
+    label(cr, pad, 22, "neo-eyes · size ramp · default · open", 14)
     x = pad
     for size in SIZES:
         surface = picture(size)
@@ -117,7 +117,7 @@ def sheet_states(path, size=(360, 170)):
     width = size[0] + pad * 2
     height = len(STATES) * (size[1] + 30) + head
     out, cr = blank(width, height)
-    label(cr, pad, 22, f"neo-eyes · lid states · {size[0]}×{size[1]} · midnight", 14)
+    label(cr, pad, 22, f"neo-eyes · lid states · {size[0]}×{size[1]} · default", 14)
     y = head + 6
     for name, state in STATES:
         label(cr, pad, y + 13, name, 12)
@@ -129,14 +129,17 @@ def sheet_states(path, size=(360, 170)):
     return path
 
 
-def sheet_themes(path, themes=("midnight", "mono", "amber")):
-    """The same fold in three palettes, at the overlay size."""
+def sheet_themes(path, themes=("default", "matrix", "midnight", "mono",
+                               "amber", "rose"),
+                 title="neo-eyes · classic themes · open / half / shut / "
+                       "doze / squint"):
+    """The same fold in every palette of a group, at the overlay size."""
     size = (360, 170)
     pad, head = 16, 34
     width = len(STATES) * (size[0] + 10) + pad
     height = len(themes) * (size[1] + 26) + head
     out, cr = blank(width, height)
-    label(cr, pad, 22, "neo-eyes · themes · open / half / shut / doze / squint", 14)
+    label(cr, pad, 22, title, 14)
     for row, theme in enumerate(themes):
         y = head + 6 + row * (size[1] + 26)
         label(cr, pad, y + 12, theme, 11)
@@ -163,7 +166,7 @@ def sheet_scene(path):
     width = cols * size[0] + (cols + 1) * pad
     height = head + rows * (size[1] + 24) + pad
     out, cr = blank(width, height)
-    label(cr, pad, 22, "neo-eyes · window mode · midnight", 14)
+    label(cr, pad, 22, "neo-eyes · window mode · default", 14)
     for index, (name, kwargs) in enumerate(tiles):
         col, row = index % cols, index // cols
         x = pad + col * (size[0] + pad)
@@ -189,7 +192,7 @@ def sheet_life(path):
     width = len(tiles) * size[0] + (len(tiles) + 1) * pad
     height = head + size[1] + 30
     out, cr = blank(width, height)
-    label(cr, pad, 22, "neo-eyes · life · midnight", 14)
+    label(cr, pad, 22, "neo-eyes · life · default", 14)
     for index, (name, kwargs) in enumerate(tiles):
         x = pad + index * (size[0] + pad)
         surface = scene_picture(size, **kwargs)
@@ -210,6 +213,12 @@ def main() -> int:
                  sheet_states(out / "states-360.png"),
                  sheet_states(out / "states-798.png", (798, 296)),
                  sheet_themes(out / "themes.png"),
+                 sheet_themes(
+                     out / "deities.png",
+                     themes=("mehr", "anahita", "tishtar", "azar", "bahram",
+                             "sepandarmaz"),
+                     title="neo-eyes · Iranian-deity themes · open / half / "
+                           "shut / doze / squint"),
                  sheet_scene(out / "scene.png"),
                  sheet_life(out / "life.png")):
         print(path)

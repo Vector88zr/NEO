@@ -311,3 +311,11 @@ cached surfaces and sprites are rebuilt on a palette change and the per-frame
 path is unchanged. `--selfcheck` verifies the override coercion and that a
 custom sclera reaches the rendered pixel; the default contact sheets remain
 byte-identical and cost the same.
+
+## V12 note (2026-12-21): theme materials
+
+The theme redesign only changes the inputs to `build_palette`; the cached
+surfaces and sprites are rebuilt on a palette change and the per-frame path is
+unchanged. The `default` theme keeps the original palette byte-for-byte, and
+the classic and Iranian-deity sheets (`themes.png`, `deities.png`) are rendered
+by `tools/contact_sheet.py` at no runtime cost.
