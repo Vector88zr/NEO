@@ -1,18 +1,19 @@
 # neo-eyes — Requirements
 
-**Document status:** draft, v0.3 scope (v0.2 shipped; the look is redone)
+**Document status:** shipped, v0.3.0 (M1–M5; includes the R1–R6 creature pass)
 **Baseline:** v0.1.0 (a single 1352-line `neo_eyes.py`); the program is now
 the `neo/` package with `neo_eyes.py` as its entry point (see README)
 **Owner:** @Vector88zr
 **Last updated:** 2026-12-21
 
-This document defines what neo-eyes must do before it is called v0.2. It is the
-input for implementation, so every requirement is written to be verifiable:
-either by a test, by a measurement, or by an explicit manual check.
+This document defines what neo-eyes must do before a release. It is the input
+for implementation, so every requirement is written to be verifiable: either
+by a test, by a measurement, or by an explicit manual check.
 
 The headline of v0.2 is *presence*: the eyes should feel like a small creature
 that lives on the desktop, and they should be able to take over a whole monitor
-and look like the monitor itself has eyes.
+and look like the monitor itself has eyes. Sections G and 12 extend that
+promise for the v0.3 look and the creature pass shipped in `v0.3.0`.
 
 ---
 
@@ -213,10 +214,11 @@ clipped.
 or timing change: the contact sheets are byte-identical, `--selfcheck`
 passes).
 
-**M1, M2, M3 and M4 are implemented.** M1: D1–D3, C2, E2/E3, B2 and
-`--selfcheck`. M2: A1–A3, A5, E5 and Q4. M3: C3, C4, B4, N1–N8 (see
+**M1–M5 are implemented.** M1: D1–D3, C2, E2/E3, B2 and `--selfcheck`. M2:
+A1–A3, A5, E5 and Q4. M3: C3, C4, B4, N1–N8 (see
 [performance.md](performance.md)). M4 (2026-12-14): V1–V9, the visual
-redesign.
+redesign. M5 (2026-12-21): A7, A9, E4, F1, F2, F4, V11, the monitors and
+colour work, the panel, docs and the `v0.3.0` tag.
 
 The redesign is held to its own invariants by `--selfcheck`: a half blink may
 not stretch the pupil, a shut eye may not show the pupil, the margin has to be
@@ -278,7 +280,10 @@ Already satisfied by v0.1.0: A4, B1, C1, D6 (checked by the scaling assertions
 in `--selfcheck`), N8 (partly), N9 (no sockets other than the Hyprland and
 control sockets).
 
-Still open from v0.2: D4 (partial: no idle drift easing), D5, A7, C5–C6; E4 (presets), F1 (autostart) and F2 (lock/DPMS pause) have landed.
+Deferred after `v0.3.0`: A8 (all outputs), C5–C6 (title-bar glance and
+curious tilt), D5 (`single`/`grid` compositions), D7 (blush and lashes) and
+F3 (AUR packaging). A7, E4, F1, F2, F4 and V11 have landed; D4's idle-drift
+easing note is superseded by the R5 glance saccades.
 
 ## 10. Milestones
 
@@ -288,8 +293,8 @@ Still open from v0.2: D4 (partial: no idle drift easing), D5, A7, C5–C6; E4 (p
 | M2 — fullscreen | A1–A3, A5–A6, E5, Q1/Q4 decided | AC-1 and AC-2 pass on one output |
 | M3 — life | C3, C4, B4, N1–N7 measured | AC-3 and AC-4 pass; a measurement note is committed ✓ |
 | M4 — the look | V1–V9, contact sheet, measured cost | The eyes read as spheres with real lids at every size; `--selfcheck` holds the invariants ✓ |
-| M5 — polish and ship | A7, F2, docs and README, colour overrides (E4 ✓, F1 ✓, F2 ✓, V11 ✓) | Tag `v0.3.0`, autostart documented |
-| Later | A8, C5–C6, D5, D7, F3, F4 | — |
+| M5 — polish and ship | A7, A9, E4, F1, F2, F4, V11, docs and README | Tag `v0.3.0`; autostart documented ✓ |
+| Later | A8, C5–C6, D5, D7, F3 | — |
 
 ## 11. How to verify
 
@@ -409,3 +414,11 @@ its shadow is shaded from that same hue instead of the iris; a custom
 lids blend the chosen edge. `ctl status` lists each override (`auto` or the
 value), and `--selfcheck` checks the coercion, that the overrides are
 independent, and that a custom sclera reaches the rendered pixel.
+
+M5 details (2026-12-21): the polish and ship pass closes the release with tag
+`v0.3.0`. The version reported by `--version` and `ctl status` is `0.3.0`; the
+README, the requirements status, the panel screenshot and the performance
+notes match the shipped tree. Presets, the Omarchy/Hyprland autostart hooks,
+lock/DPMS pausing, multi-monitor pointer following, the settings panel and
+custom colours are documented alongside the existing features. AUR packaging
+(F3) is deliberately deferred to a later pass.

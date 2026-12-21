@@ -20,4 +20,4 @@ The entry point is ``neo_eyes.py`` in the repository root;
 from __future__ import annotations
 
 APP_NAME = "neo-eyes"
-VERSION = "0.1.0"
+VERSION = "0.3.0"

@@ -303,3 +303,11 @@ compositor.
 The dust and the baked stage cost nothing extra at rest (they are in the
 cache), and `reduced_motion` removes the breath and the bloom without touching
 blinks or glances, so the settled picture is still a still eye.
+
+## V11 note (2026-12-21): colour overrides
+
+Custom `sclera` and `outline` values only feed `build_palette`; the resting
+cached surfaces and sprites are rebuilt on a palette change and the per-frame
+path is unchanged. `--selfcheck` verifies the override coercion and that a
+custom sclera reaches the rendered pixel; the default contact sheets remain
+byte-identical and cost the same.
