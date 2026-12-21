@@ -40,6 +40,9 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
   instead of squashing it, so the iris stays round
 - **Change it while it runs**: edit the config (applied within a second) or
   talk to the running instance with `ctl`
+- **Pauses when you are away**: stops its frame clock while the session is
+  locked or the eye's output is off (DPMS), and resumes without a restart;
+  `ctl status` shows `render paused (…)` while stopped
 - **A small settings panel**: `python3 neo_eyes.py panel` opens a GTK 4
   window with a live preview of the real renderer — theme, accent, shape,
   placement and life toggles, with Refresh and Quit eyes buttons. Changes
@@ -218,6 +221,7 @@ neo/
   control.py      the control socket client and its help text
   panel.py        the GTK 4 settings window with a live preview
   autostart.py    the Omarchy post-boot hook and Hyprland autostart line
+  power.py        the lock / DPMS pause watcher (F2)
   selfcheck.py    the offscreen invariants (`--selfcheck`)
   hyprland.py     the pointer and the focused window via Hyprland's IPC
   expression.py   the lid pose shared by blink, doze and squint
@@ -252,6 +256,13 @@ measurements in [docs/performance.md](docs/performance.md).
   one stage blit plus the cached eyes and nothing animates while the gaze is
   settled. `F11` toggles fullscreen, `Escape` and double-click leave it, and
   `window` falls back to `hyprctl clients` to find its own position for gaze.
+- **Pauses when you are away**: while the session is locked or the output
+  the eyes are on is off (DPMS) or disabled, the frame clock and idle poll
+  stop and only a 500 ms power watcher runs. It reads `j/locked` and
+  `j/monitors` from the Hyprland command socket (falling back to `hyprctl`
+  if the socket is unavailable) and resumes on the same poll when the screen
+  is back. A stranded lock (`LOCK` in `solitaryBlockedBy`) also pauses;
+  missing compositor state fails open so the eyes keep rendering.
 - The pointer position is read from the Hyprland command socket. At rest the
   sampling rate drops to 10 Hz; a moving pointer is sampled at `fps`.
 - The eye is painted whole — sphere shading, sclera, iris — and then **cut
@@ -304,6 +315,7 @@ glances of its own, and a soft bloom when it wakes.
   - [ ] M5 — polish and ship
     - [x] presets: `ctl preset cute|minimal|kaiju`
     - [x] autostart hook: `neo_eyes.py autostart install|status|remove`
+    - [x] pause rendering when locked or the output is off (DPMS)
     - [ ] docs and tag `v0.3.0`
 - [x] v0.4 — the creature pass ([R1–R6](docs/requirements.md#12-the-creature-pass-r1r6))
   - [x] R1 — rounder geometry, larger iris and pupil
@@ -316,6 +328,7 @@ glances of its own, and a soft bloom when it wakes.
 - [ ] custom sclera/outline colours, not just the accent
 - [x] a small settings panel
 - [x] Omarchy autostart hook
+- [x] pause rendering when the session is locked or an output is off (DPMS)
 - [ ] packaging (AUR)
 
 ## License

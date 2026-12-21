@@ -8,6 +8,7 @@ the pointer.  The package is split by concern:
     config      settings, the TOML file, live updates and overrides
     palette     themes and the iris material
     geometry    the layout: one pure function from a size to two eyes
+    power       pause rendering while the session is locked or output is off
     view        state, gaze, blinking and the frame tick
     render      the painting, the sprite caches and the lids
     selfcheck   the offscreen invariants, checked on every commit

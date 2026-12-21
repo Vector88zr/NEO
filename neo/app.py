@@ -19,6 +19,7 @@ from .gtk import GLib, GLibUnix, Gdk, Gtk, Gtk4LayerShell
 from .hyprland import HyprCursor, WindowTracker
 from .palette import build_palette, omarchy_signature
 from .paths import CONTROL_SOCKET, RUNTIME_DIR
+from .power import POLL_MS, PauseMonitor
 from .util import _smoothstep, log
 from .view import EyesView
 
@@ -61,6 +62,8 @@ class App:
         self._tick_source: int | None = None
         self._idle_poll: int | None = None
         self.tick_ms = 0.0
+        self.power = PauseMonitor()
+        self._paused_reason: str | None = None
 
     # -- lifecycle --------------------------------------------------------- #
 
@@ -83,6 +86,7 @@ class App:
         GLib.timeout_add(400, self._track_window)
         GLib.timeout_add_seconds(5, self._track_window_periodic)
         GLib.timeout_add(500, self._watch_config)
+        GLib.timeout_add(POLL_MS, self._watch_power)
         if self.duration > 0:
             GLib.timeout_add(int(self.duration * 1000), self._on_duration)
 
@@ -145,6 +149,8 @@ class App:
 
     def _start_tick(self) -> None:
         """Drive animation from the frame clock only while something moves."""
+        if self._paused_reason is not None:
+            return
         if self._tick_source is None:
             self._tick_source = self.area.add_tick_callback(self._on_tick)
 
@@ -563,8 +569,61 @@ class App:
         return False
 
     def _track_window_periodic(self) -> bool:
-        self.tracker.refresh()
+        if self._paused_reason is None:
+            self.tracker.refresh()
         return True
+
+    # -- lock / DPMS pause (F2) -------------------------------------------- #
+
+    def _watched_monitor(self) -> str | None:
+        """The connector the eyes are on, for per-output DPMS state."""
+        display = Gdk.Display.get_default()
+        window = getattr(self, "window", None)
+        surface = window.get_surface() if window is not None else None
+        if display is not None and surface is not None:
+            try:
+                monitor = display.get_monitor_at_surface(surface)
+            except (TypeError, AttributeError):
+                monitor = None
+            if monitor is not None:
+                connector = monitor.get_connector()
+                if connector:
+                    return connector
+        if self.config.mode != "window" and self.config.monitor:
+            return self.config.monitor
+        monitor = self._fullscreen_monitor or self._home_monitor
+        if monitor is not None:
+            try:
+                return monitor.get_connector()
+            except AttributeError:
+                return None
+        return None
+
+    def _watch_power(self) -> bool:
+        reason = self.power.poll(self._watched_monitor())
+        if reason != self._paused_reason:
+            self._paused_reason = reason
+            if reason is None:
+                self._resume_rendering()
+            else:
+                self._pause_rendering()
+        return True
+
+    def _pause_rendering(self) -> None:
+        if self._tick_source is not None:
+            self.area.remove_tick_callback(self._tick_source)
+            self._tick_source = None
+        self._stop_idle_poll()
+        if self._fade_start is not None:
+            self._fade_start = None
+            self.area.set_opacity(self.config.opacity)
+        log(f"rendering paused: {self._paused_reason}")
+
+    def _resume_rendering(self) -> None:
+        self._last_update = 0.0
+        self.area.queue_draw()
+        self._start_tick()
+        log("rendering resumed")
 
     # -- control socket ---------------------------------------------------- #
 
@@ -695,6 +754,8 @@ class App:
         config = self.config
         rect = self.tracker.rect
         pointer = self.view.pointer
+        render = (f"paused ({self._paused_reason})"
+                  if self._paused_reason else "active")
         lines = [
             f"{APP_NAME} {VERSION}  (pid {os.getpid()})",
             f"theme     {self.palette.name}",
@@ -703,6 +764,7 @@ class App:
             f", surface {self.window.get_width()}x{self.window.get_height()})"
             + (" [fullscreen]" if config.mode == "window" and self._window_fullscreen
                else ""),
+            f"render    {render}",
             f"backdrop  {config.backdrop}",
             f"shape     eye_ratio {config.eye_ratio:g}  spread {config.spread:g}  "
             f"pupil {config.pupil:g}  max_eye {config.max_eye or 'none'}",

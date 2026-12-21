@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import math
 import sys
 import tempfile
@@ -18,6 +19,8 @@ from .config import (MODES, POSITIONS, PRESETS, Config, _coerce,
 from .geometry import GAZE_MARGIN, eye_shapes, gaze_reach, iris_radius
 from .hyprland import HyprCursor, WindowTracker
 from .palette import build_palette
+from .power import (REASON_LOCKED, REASON_OUTPUT_OFF, pause_reason,
+                    parse_locked)
 from .view import EyesView
 
 # --------------------------------------------------------------------------- #
@@ -232,6 +235,56 @@ def selfcheck(stream=sys.stdout) -> int:
                   "F1: classic autostart remove did not restore the file")
         finally:
             autostart._config_home = original_home
+
+    # F2: lock and DPMS state parsing pauses for the watched output only,
+    # recognises a stranded lock, and fails open (keeps rendering) on junk.
+    check(parse_locked("false") is False
+          and parse_locked("true") is True
+          and parse_locked('{"locked": true}') is True
+          and parse_locked('{"locked": false}') is False
+          and parse_locked("nonsense") is None
+          and parse_locked(None) is None,
+          "F2: locked replies were not parsed correctly")
+    unlocked = json.dumps({"locked": False})
+    one_on = [{"name": "HDMI-A-1", "dpmsStatus": True, "disabled": False,
+               "solitaryBlockedBy": None}]
+    one_off = [{"name": "HDMI-A-1", "dpmsStatus": False, "disabled": False,
+                "solitaryBlockedBy": None}]
+    two = [
+        {"name": "HDMI-A-1", "dpmsStatus": True, "disabled": False,
+         "solitaryBlockedBy": None},
+        {"name": "DP-1", "dpmsStatus": False, "disabled": False,
+         "solitaryBlockedBy": None},
+    ]
+    check(pause_reason(unlocked, json.dumps(one_on), "HDMI-A-1") is None,
+          "F2: an awake locked-off session paused")
+    check(pause_reason(unlocked, json.dumps(one_off), "HDMI-A-1")
+          == REASON_OUTPUT_OFF,
+          "F2: DPMS off on the watched output did not pause")
+    check(pause_reason(unlocked, json.dumps(one_off), None)
+          == REASON_OUTPUT_OFF,
+          "F2: a single output with DPMS off did not pause")
+    check(pause_reason(unlocked, json.dumps(two), "HDMI-A-1") is None
+          and pause_reason(unlocked, json.dumps(two), "DP-1")
+          == REASON_OUTPUT_OFF
+          and pause_reason(unlocked, json.dumps(two), None) is None,
+          "F2: multi-monitor DPMS ignored the watched output")
+    check(pause_reason(unlocked, "[]", None) is None
+          and pause_reason("garbage", "garbage", None) is None,
+          "F2: unknown compositor state paused rendering")
+    check(pause_reason('{"locked": true}', json.dumps(one_on), "HDMI-A-1")
+          == REASON_LOCKED,
+          "F2: a locked session did not pause")
+    stranded = [{"name": "HDMI-A-1", "dpmsStatus": True, "disabled": False,
+                 "solitaryBlockedBy": ["LOCK"]}]
+    check(pause_reason(unlocked, json.dumps(stranded), "HDMI-A-1")
+          == REASON_LOCKED,
+          "F2: a stranded session lock was not detected")
+    disabled = [{"name": "HDMI-A-1", "dpmsStatus": True, "disabled": True,
+                 "solitaryBlockedBy": None}]
+    check(pause_reason(unlocked, json.dumps(disabled), "HDMI-A-1")
+          == REASON_OUTPUT_OFF,
+          "F2: a disabled output did not pause")
 
     # In fullscreen the eye height is capped at 28% of the surface (D3);
     # in window mode it is capped at 48% to leave room for the stage (R3);
