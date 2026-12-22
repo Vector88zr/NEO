@@ -13,12 +13,14 @@ from pathlib import Path
 
 import cairo
 
-from . import autostart
+from . import APP_NAME, autostart, control as control_module
+from . import platform as platform_module
 from .colour import parse_hex
-from .config import (MODES, POSITIONS, PRESETS, Config, _coerce,
-                     parse_size, preset_values)
+from .config import (CONFIG_TEMPLATE, MODES, POSITIONS, PRESETS, Config,
+                     _coerce, parse_size, preset_values)
 from .geometry import GAZE_MARGIN, eye_shapes, gaze_reach, iris_radius
-from .hyprland import HyprCursor, WindowTracker
+from .hyprland import (HyprCursor, WindowTracker, make_cursor,
+                       make_window_tracker)
 from .monitors import (connector, follows_pointer, geometry_contains,
                        monitor_at_point, monitor_by_name, same_monitor)
 from .palette import BUILTIN_THEMES, THEME_NAMES, build_palette
@@ -869,6 +871,181 @@ def selfcheck(stream=sys.stdout) -> int:
           and _coerce("sleep_after", "99999") == 7200
           and _coerce("reactive", "off") is False,
           "config: sleep_after / reactive did not coerce")
+
+    # Windows/platform portability: defaults, helpers, paths, Startup folder
+    # launcher and both control endpoint kinds, all offscreen and in temp dirs.
+    check(bool(platform_module.platform_name()),
+          "platform: platform_name() is empty")
+    expected_default = "window" if platform_module.IS_WINDOWS else "overlay"
+    check(platform_module.DEFAULT_MODE == expected_default,
+          "platform: default mode does not match the platform")
+    check(Config().mode == expected_default,
+          "config: default mode is not platform-aware")
+    check(f'mode = "{expected_default}"' in CONFIG_TEMPLATE,
+          "config: template mode is not platform-aware")
+    check(platform_module.supports_omarchy() == platform_module.IS_LINUX,
+          "platform: Omarchy support is not Linux-only")
+    check(platform_module.effective_mode("overlay", False) == "window"
+          and platform_module.effective_mode("fullscreen", False) == "window"
+          and platform_module.effective_mode("overlay", True) == "overlay"
+          and platform_module.effective_mode("fullscreen", True) == "fullscreen"
+          and platform_module.effective_mode("window", True) == "window",
+          "platform: layer-shell fallback does not map to window mode")
+
+    from .windows import Win32Cursor, Win32WindowTracker
+    win_cursor = Win32Cursor()
+    win_tracker = Win32WindowTracker("neo-eyes")
+    win_tracker.refresh()
+    if not platform_module.IS_WINDOWS:
+        check(win_cursor.pos() is None and win_tracker.rect is None,
+              "platform: Win32 helpers are not inert off Windows")
+    made_cursor = make_cursor()
+    made_tracker = make_window_tracker("neo-eyes-selfcheck")
+    if platform_module.IS_WINDOWS:
+        check(type(made_cursor).__name__ == "Win32Cursor"
+              and type(made_tracker).__name__ == "Win32WindowTracker",
+              "platform: Windows did not select the Win32 desktop helpers")
+    else:
+        check(type(made_cursor).__name__ == "HyprCursor"
+              and type(made_tracker).__name__ == "WindowTracker",
+              "platform: POSIX did not select the Hyprland desktop helpers")
+    made_tracker.refresh()
+
+    check(bool(platform_module.windowed_python()),
+          "platform: no interpreter for background launches")
+    with tempfile.TemporaryDirectory(prefix="neo-eyes-pythonw-") as tmp:
+        fake_dir = Path(tmp)
+        (fake_dir / "python.exe").write_text("", encoding="utf-8")
+        pythonw = fake_dir / "pythonw.exe"
+        pythonw.write_text("", encoding="utf-8")
+        original_executable = sys.executable
+        original_windows = platform_module.IS_WINDOWS
+        try:
+            sys.executable = str(fake_dir / "python.exe")
+            platform_module.IS_WINDOWS = True
+            check(platform_module.windowed_python() == str(pythonw),
+                  "platform: Windows did not prefer pythonw.exe")
+            pythonw.unlink()
+            check(platform_module.windowed_python()
+                  == str(fake_dir / "python.exe"),
+                  "platform: Windows did not fall back to python.exe")
+        finally:
+            sys.executable = original_executable
+            platform_module.IS_WINDOWS = original_windows
+
+    from .paths import (CONFIG_DIR, CONFIG_PATH, CONTROL_PORT, CONTROL_SOCKET,
+                        RUNTIME_DIR)
+    check(CONFIG_PATH == CONFIG_DIR / "config.toml",
+          "paths: config path is not inside the config directory")
+    check(CONTROL_SOCKET == RUNTIME_DIR / "control.sock"
+          and CONTROL_PORT == RUNTIME_DIR / "control.port",
+          "paths: control endpoint paths are inconsistent")
+
+    with tempfile.TemporaryDirectory(prefix="neo-eyes-startup-") as tmp:
+        appdata = Path(tmp)
+        original_appdata = autostart._windows_appdata
+        original_autostart_windows = autostart.IS_WINDOWS
+        try:
+            autostart._windows_appdata = lambda: appdata
+            startup = autostart.startup_path()
+            check(startup.parent.name == "Startup"
+                  and startup.name == f"{APP_NAME}.cmd",
+                  "windows: Startup path is wrong")
+            script = autostart.startup_script()
+            check("@echo off" in script and autostart.WIN_MARKER in script
+                  and "neo_eyes.py" in script and script.endswith("\r\n"),
+                  "windows: startup script is incomplete")
+            quiet = contextlib.redirect_stdout(io.StringIO())
+            with quiet:
+                autostart.install_startup()
+                autostart.install_startup()
+            check(autostart.startup_installed(),
+                  "windows: startup launcher was not recorded")
+            startup.parent.mkdir(parents=True, exist_ok=True)
+            startup.write_text("echo keep\r\n", encoding="utf-8", newline="")
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    autostart.install_startup()
+                check(False, "windows: overwrote a foreign Startup file")
+            except ValueError:
+                pass
+            startup.unlink()
+            with contextlib.redirect_stdout(io.StringIO()):
+                autostart.install_startup()
+                autostart.remove_startup()
+            check(not startup.exists() and not autostart.startup_installed(),
+                  "windows: startup launcher was not removed")
+            autostart.IS_WINDOWS = True
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = autostart.run_autostart(["status"])
+            check(code == 0 and "startup" in output.getvalue(),
+                  "windows: autostart status failed")
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = autostart.run_autostart(["install", "startup"])
+            check(code == 0 and autostart.startup_installed(),
+                  "windows: autostart install startup failed")
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = autostart.run_autostart(["remove"])
+            check(code == 0 and not autostart.startup_installed(),
+                  "windows: autostart remove failed")
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                code = autostart.run_autostart(["install", "nope"])
+            check(code == 2, "windows: autostart accepted a bad target")
+        finally:
+            autostart._windows_appdata = original_appdata
+            autostart.IS_WINDOWS = original_autostart_windows
+
+    with tempfile.TemporaryDirectory(prefix="neo-eyes-control-") as tmp:
+        run_dir = Path(tmp)
+        originals = (control_module.RUNTIME_DIR, control_module.CONTROL_SOCKET,
+                     control_module.CONTROL_PORT, control_module.IS_WINDOWS)
+        try:
+            control_module.RUNTIME_DIR = run_dir
+            control_module.CONTROL_SOCKET = run_dir / "control.sock"
+            control_module.CONTROL_PORT = run_dir / "control.port"
+            branches = (True,) if platform_module.IS_WINDOWS else (False, True)
+            for windows_branch in branches:
+                control_module.IS_WINDOWS = windows_branch
+                server = control_module.listen_control()
+                try:
+                    if windows_branch:
+                        port_file = run_dir / "control.port"
+                        check(port_file.is_file()
+                              and port_file.read_text(encoding="utf-8")
+                              .strip().isdigit(),
+                              "control: Windows port file was not written")
+                    else:
+                        check((run_dir / "control.sock").exists(),
+                              "control: Unix socket was not bound")
+                    client = control_module.control_connect(0.5)
+                    try:
+                        connection, _address = server.accept()
+                        try:
+                            client.sendall(b"ping")
+                            check(connection.recv(64) == b"ping",
+                                  "control: endpoint did not receive the command")
+                            connection.sendall(b"pong\n")
+                            check(client.recv(64).strip() == b"pong",
+                                  "control: endpoint did not return the reply")
+                        finally:
+                            connection.close()
+                    finally:
+                        client.close()
+                finally:
+                    server.close()
+                    control_module.remove_control_endpoint()
+                check(not (run_dir / "control.port").exists()
+                      and not (run_dir / "control.sock").exists(),
+                      "control: endpoint files were not cleaned up")
+            control_module.IS_WINDOWS = platform_module.IS_WINDOWS
+            check(control_module.send_control("ping", 0.05) is None,
+                  "control: a missing endpoint did not report not-running")
+        finally:
+            (control_module.RUNTIME_DIR, control_module.CONTROL_SOCKET,
+             control_module.CONTROL_PORT,
+             control_module.IS_WINDOWS) = originals
 
     total = len(failures)
     for message in failures:

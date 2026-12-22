@@ -4,6 +4,9 @@ gtk4-layer-shell must be linked before libwayland-client, or the layer-shell
 symbols resolve against the wrong client.  The supported trick is to re-exec
 the interpreter once with the library preloaded, so this module has to stay
 importable without Gtk and has to run before anything imports it.
+
+This is a Linux/Wayland-only concern; on Windows and other platforms the
+preload step is a no-op.
 """
 
 from __future__ import annotations
@@ -17,6 +20,8 @@ LIBRARY_NAMES = ("libgtk4-layer-shell.so", "libgtk4-layer-shell.so.0")
 
 def find_library() -> str | None:
     """Locate libgtk4-layer-shell, preferring the linker's own answer."""
+    if not sys.platform.startswith("linux"):
+        return None
     override = os.environ.get("NEO_EYES_LAYER_SHELL_LIB")
     if override and os.path.exists(override):
         return override
@@ -43,6 +48,8 @@ def find_library() -> str | None:
 
 def preload(argv: list[str], entry: str) -> None:
     """Re-exec ``entry`` with LD_PRELOAD so layer-shell wins the link order."""
+    if not sys.platform.startswith("linux"):
+        return
     if os.environ.get("NEO_EYES_PRELOADED") == "1":
         return
     if os.environ.get("NEO_EYES_NO_PRELOAD") == "1":

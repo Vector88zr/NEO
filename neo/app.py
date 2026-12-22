@@ -14,13 +14,14 @@ import cairo
 from . import APP_NAME, VERSION
 from .config import (Config, _coerce, apply_overrides, load_config,
                      parse_size, preset_values, update_config_file)
-from .control import HELP
+from .control import (HELP, listen_control, probe_control,
+                      remove_control_endpoint)
 from .gtk import GLib, GLibUnix, Gdk, Gtk, Gtk4LayerShell
-from .hyprland import HyprCursor, WindowTracker
+from .hyprland import make_cursor, make_window_tracker
 from .monitors import (connector, follows_pointer, monitor_at_point,
                        monitor_by_name, monitor_list, same_monitor)
 from .palette import build_palette, omarchy_signature
-from .paths import CONTROL_SOCKET, RUNTIME_DIR
+from .platform import IS_WINDOWS, effective_mode, platform_name
 from .power import POLL_MS, PauseMonitor
 from .util import _smoothstep, log
 from .view import EyesView
@@ -41,8 +42,8 @@ class App:
         self.config_path = config_path
         self.overrides = overrides
         self.palette = build_palette(config)
-        self.cursor = HyprCursor()
-        self.tracker = WindowTracker("neo-eyes")
+        self.cursor = make_cursor()
+        self.tracker = make_window_tracker("neo-eyes")
         self.view = EyesView(config, self.palette, self.cursor, self.tracker, demo)
         self.duration = duration
 
@@ -50,6 +51,9 @@ class App:
         self.area: Gtk.DrawingArea
         self.loop = GLib.MainLoop()
         self._server: socket.socket | None = None
+        self._control_watch: int | None = None
+        self._control_poll: int | None = None
+        self._layer_shell = False
         self._quitting = False
         self._mtime = self._stat_config()
         self._next_stat = 0.0
@@ -69,20 +73,39 @@ class App:
         self._monitors = None
         self._last_monitor_check = 0.0
 
+    @property
+    def _mode(self) -> str:
+        """The mode actually in use on this platform.
+
+        overlay/fullscreen need gtk4-layer-shell, which exists on Wayland but
+        not on Windows (or on a compositor without support).  In that case the
+        renderer still runs as a normal window instead of refusing to start.
+        """
+        return effective_mode(
+            self.config.mode, getattr(self, "_layer_shell", False))
+
+    def _mode_key(self) -> tuple:
+        mode = self._mode
+        interactive = self.config.interactive if mode == "fullscreen" else False
+        return (mode, interactive)
+
     # -- lifecycle --------------------------------------------------------- #
 
     def run(self) -> int:
         Gtk.init()
-        if not Gtk4LayerShell.is_supported():
-            log("gtk4-layer-shell is not supported on this compositor")
-            return 1
+        self._layer_shell = bool(
+            Gtk4LayerShell is not None and Gtk4LayerShell.is_supported()
+        )
+        if not self._layer_shell and self.config.mode != "window":
+            log(f"{platform_name()}: gtk4-layer-shell unavailable; "
+                "running in window mode")
         if not self._acquire_control_socket():
             return 1
 
         self._build_window()
         self._home_monitor = self._pointer_monitor()
         self._apply_window_state()
-        self._built_key = (self.config.mode, self.config.interactive)
+        self._built_key = self._mode_key()
         self.area.set_opacity(self.config.opacity)
         self.window.present()
         self._apply_input_region()
@@ -93,15 +116,35 @@ class App:
             self._monitors.connect("items-changed", self._on_monitors_changed)
 
         GLib.timeout_add(400, self._track_window)
-        GLib.timeout_add_seconds(5, self._track_window_periodic)
+        GLib.timeout_add_seconds(1 if IS_WINDOWS else 5,
+                                 self._track_window_periodic)
         GLib.timeout_add(500, self._watch_config)
-        GLib.timeout_add(POLL_MS, self._watch_power)
+        if not IS_WINDOWS:
+            # The lock/DPMS watcher is Hyprland-specific; Windows keeps
+            # rendering and needs no polling timer.
+            GLib.timeout_add(POLL_MS, self._watch_power)
         if self.duration > 0:
             GLib.timeout_add(int(self.duration * 1000), self._on_duration)
 
-        for signum in (signal.SIGINT, signal.SIGTERM):
-            GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signum, self._on_quit_signal)
-        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGHUP, self._on_reload_signal)
+        if GLibUnix is not None:
+            handlers = (("SIGINT", self._on_quit_signal),
+                        ("SIGTERM", self._on_quit_signal),
+                        ("SIGHUP", self._on_reload_signal))
+            for name, handler in handlers:
+                signum = getattr(signal, name, None)
+                if signum is not None:
+                    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signum, handler)
+        else:
+            # Windows has no GLibUnix; keep Ctrl+C and termination working
+            # when the process is launched from a console.
+            for name, handler in (("SIGINT", self._on_quit_signal),
+                                  ("SIGTERM", self._on_quit_signal)):
+                signum = getattr(signal, name, None)
+                if signum is not None:
+                    try:
+                        signal.signal(signum, lambda *_args, h=handler: h())
+                    except (OSError, ValueError):
+                        pass
 
         try:
             self.loop.run()
@@ -113,7 +156,7 @@ class App:
         """Create the surface and its widgets; present() is the caller's job."""
         self.window = Gtk.Window()
         self.window.set_title(APP_NAME)
-        window_mode = self.config.mode == "window"
+        window_mode = self._mode == "window"
         if window_mode:
             # A normal top-level app window: the compositor tiles, focuses and
             # fullscreens it like any other window (F11 / Super+F).
@@ -174,13 +217,13 @@ class App:
 
     def _apply_window_state(self) -> None:
         """Anchors, layer-shell zone, keyboard mode, size and monitor."""
-        if self.config.mode == "window":
+        if self._mode == "window":
             self._fullscreen_monitor = None
             self.view.clear_design()
             self._apply_size()
             self._input_key = None
             return
-        fullscreen = self.config.mode == "fullscreen"
+        fullscreen = self._mode == "fullscreen"
         self._apply_placement()
         # Zone 0 puts a fullscreen surface inside the area the panels reserved,
         # so the bar and other panels stay visible (A2).
@@ -228,7 +271,7 @@ class App:
         The keyboard mode of a layer surface cannot change after it is mapped,
         so a switch that changes it rebuilds the surface instead (A5/A6).
         """
-        key = (self.config.mode, self.config.interactive)
+        key = self._mode_key()
         if key == getattr(self, "_built_key", None):
             self._apply_input_region()
             return
@@ -271,7 +314,7 @@ class App:
         """Auto modes move the eyes to the output the pointer enters."""
         if getattr(self.view, "demo", False):
             return False
-        if not follows_pointer(self.config.mode, self.config.monitor):
+        if not follows_pointer(self._mode, self.config.monitor):
             return False
         if now - self._last_monitor_check < 0.1:
             return False
@@ -279,7 +322,7 @@ class App:
         monitor = self._monitor_at(self.view.pointer)
         if monitor is None:
             return False
-        if self.config.mode == "fullscreen":
+        if self._mode == "fullscreen":
             if same_monitor(monitor, self._fullscreen_monitor):
                 return False
             self._fullscreen_monitor = monitor
@@ -308,7 +351,7 @@ class App:
         if self._paused_reason is not None:
             return False
         display = Gdk.Display.get_default()
-        if display is None or self.config.mode == "window":
+        if display is None or self._mode == "window":
             return False
         monitors = monitor_list(display)
         if not monitors:
@@ -321,7 +364,7 @@ class App:
             monitor = self._pointer_monitor()
         if monitor is None:
             return False
-        if self.config.mode == "fullscreen":
+        if self._mode == "fullscreen":
             if monitor is self._fullscreen_monitor:
                 return False
             self._fullscreen_monitor = monitor
@@ -344,11 +387,11 @@ class App:
         return True
 
     def _on_fullscreen_changed(self, window, _pspec) -> None:
-        if self.config.mode == "window":
+        if self._mode == "window":
             self._window_fullscreen = bool(window.get_property("fullscreened"))
 
     def _toggle_window_fullscreen(self) -> None:
-        if self.config.mode != "window":
+        if self._mode != "window":
             return
         if self._window_fullscreen:
             self.window.unfullscreen()
@@ -356,7 +399,7 @@ class App:
             self.window.fullscreen()
 
     def _on_key(self, _controller, keyval, _keycode, _state) -> bool:
-        if self.config.mode == "window":
+        if self._mode == "window":
             if keyval == Gdk.KEY_F11:
                 self._toggle_window_fullscreen()
                 return True
@@ -364,7 +407,7 @@ class App:
                 self.window.unfullscreen()
                 return True
             return False
-        if keyval == Gdk.KEY_Escape and self.config.mode == "fullscreen":
+        if keyval == Gdk.KEY_Escape and self._mode == "fullscreen":
             self._set("mode", "overlay")
             return True
         return False
@@ -374,9 +417,9 @@ class App:
             return
         self.view.squint()
         if presses >= 2:
-            if self.config.mode == "window":
+            if self._mode == "window":
                 self._toggle_window_fullscreen()
-            elif self.config.mode == "fullscreen":
+            elif self._mode == "fullscreen":
                 self._set("mode", "overlay")
 
     def _on_duration(self) -> bool:
@@ -454,9 +497,9 @@ class App:
 
     def _refresh_input_region(self) -> None:
         """Keep the interactive hit area glued to the eyes as the window resizes."""
-        if not (self.config.mode == "fullscreen" and self.config.interactive):
+        if not (self._mode == "fullscreen" and self.config.interactive):
             return
-        key = (self.config.mode, self.config.click_through,
+        key = (self._mode, self.config.click_through,
                self.config.interactive, self.view.width, self.view.height,
                self.view.origin,
                self.window.get_width(), self.window.get_height())
@@ -505,12 +548,13 @@ class App:
             self.view.palette = self.palette
             self.area.queue_draw()
 
+        mode = self._mode
         mode_changed = (config.mode, config.interactive) != (
             old.mode, old.interactive
         )
         if mode_changed:
             self._apply_mode()
-        elif config.mode == "fullscreen":
+        elif mode == "fullscreen":
             monitor_changed = config.monitor != old.monitor
             if monitor_changed:
                 self._fullscreen_monitor = None
@@ -523,7 +567,7 @@ class App:
                 self._apply_window_state()
             elif config.click_through != old.click_through:
                 self._apply_input_region()
-        elif config.mode == "window":
+        elif mode == "window":
             if config.size != old.size:
                 self._apply_size()
             if config.backdrop != old.backdrop:
@@ -549,10 +593,10 @@ class App:
             GLib.timeout_add(600, self._track_window)
 
     def _apply_size(self) -> None:
-        if self.config.mode == "fullscreen":
+        if self._mode == "fullscreen":
             return
         width, height = parse_size(self.config.size)
-        if self.config.mode == "window":
+        if self._mode == "window":
             # A resizable window: the configured size is the starting size,
             # not a minimum, so the user can drag it smaller.
             self.area.set_size_request(120, 80)
@@ -584,7 +628,7 @@ class App:
         In fullscreen with ``interactive`` on, only the eyes themselves take
         input, so a double click or Escape can leave the mode (A5/A6).
         """
-        if self.config.mode == "window":
+        if self._mode == "window":
             # A normal window keeps the default full input region so it can be
             # focused, moved and fullscreened; click_through is for the
             # layer-surface modes.
@@ -596,7 +640,7 @@ class App:
         region = cairo.Region()
         if not self.config.click_through:
             region = cairo.Region(cairo.RectangleInt(0, 0, width, height))
-        elif self.config.mode == "fullscreen" and self.config.interactive:
+        elif self._mode == "fullscreen" and self.config.interactive:
             for shape in self.view.shapes():
                 x1, y1, x2, y2 = shape.bounds()
                 pad = max(6.0, shape.ry * 0.08)
@@ -605,14 +649,14 @@ class App:
                     int(y1 - pad - self.view.origin[1]),
                     int(x2 - x1 + 2 * pad), int(y2 - y1 + 2 * pad),
                 ))
-        self._input_key = (self.config.mode, self.config.click_through,
+        self._input_key = (self._mode, self.config.click_through,
                            self.config.interactive,
                            self.view.width, self.view.height,
                            self.window.get_width(), self.window.get_height())
         surface.set_input_region(region)
 
     def _apply_placement(self) -> None:
-        if self.config.mode == "window":
+        if self._mode == "window":
             return
         window = self.window
         edges = (
@@ -622,7 +666,7 @@ class App:
         for edge in edges:
             Gtk4LayerShell.set_anchor(window, edge, False)
             Gtk4LayerShell.set_margin(window, edge, 0)
-        if self.config.mode == "fullscreen":
+        if self._mode == "fullscreen":
             # Anchoring nothing centres the surface on the output, and it is
             # only as large as the eyes, so nothing else is covered (N7).
             return
@@ -647,9 +691,9 @@ class App:
             Gtk4LayerShell.set_margin(window, edge, self.config.margin)
 
     def _apply_monitor(self) -> None:
-        if self.config.mode == "window":
+        if self._mode == "window":
             return
-        if self.config.mode == "fullscreen":
+        if self._mode == "fullscreen":
             return
         if self.config.monitor:
             monitor = monitor_by_name(
@@ -690,17 +734,14 @@ class App:
             except (TypeError, AttributeError):
                 monitor = None
             if monitor is not None:
-                connector = monitor.get_connector()
-                if connector:
-                    return connector
-        if self.config.mode != "window" and self.config.monitor:
+                name = connector(monitor)
+                if name:
+                    return name
+        if self._mode != "window" and self.config.monitor:
             return self.config.monitor
         monitor = self._fullscreen_monitor or self._home_monitor
         if monitor is not None:
-            try:
-                return monitor.get_connector()
-            except AttributeError:
-                return None
+            return connector(monitor)
         return None
 
     def _watch_power(self) -> bool:
@@ -733,51 +774,52 @@ class App:
     # -- control socket ---------------------------------------------------- #
 
     def _acquire_control_socket(self) -> bool:
-        RUNTIME_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if CONTROL_SOCKET.exists():
-            try:
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-                    probe.settimeout(0.4)
-                    probe.connect(str(CONTROL_SOCKET))
-                    probe.sendall(b"ping")
-                    if probe.recv(16).strip() == b"pong":
-                        print(f"{APP_NAME} is already running", file=sys.stderr)
-                        return False
-            except OSError:
-                pass
-            try:
-                CONTROL_SOCKET.unlink()
-            except OSError:
-                pass
+        if probe_control(0.4):
+            print(f"{APP_NAME} is already running", file=sys.stderr)
+            return False
         try:
-            self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            self._server.bind(str(CONTROL_SOCKET))
-            self._server.listen(4)
+            self._server = listen_control()
         except OSError as error:
             log(f"cannot create control socket: {error}")
             return False
-        GLib.io_add_watch(
-            self._server.fileno(), GLib.IOCondition.IN, self._on_connection
-        )
+        if IS_WINDOWS:
+            # Windows' GLib main loop does not watch Python's SOCKET handle
+            # through io_add_watch; a non-blocking accept poll is portable and
+            # only one tiny callback runs every 50 ms.
+            try:
+                self._server.setblocking(False)
+            except OSError:
+                pass
+            self._control_poll = GLib.timeout_add(50, self._poll_control)
+        else:
+            self._control_watch = GLib.io_add_watch(
+                self._server.fileno(), GLib.IOCondition.IN,
+                self._on_connection,
+            )
         return True
 
     def _release_control_socket(self) -> None:
+        if self._control_watch is not None:
+            try:
+                GLib.source_remove(self._control_watch)
+            except Exception:
+                pass
+            self._control_watch = None
+        if self._control_poll is not None:
+            try:
+                GLib.source_remove(self._control_poll)
+            except Exception:
+                pass
+            self._control_poll = None
         if self._server is not None:
             try:
                 self._server.close()
             except OSError:
                 pass
             self._server = None
-        try:
-            CONTROL_SOCKET.unlink()
-        except OSError:
-            pass
+        remove_control_endpoint()
 
-    def _on_connection(self, _fd: int, _condition) -> bool:
-        try:
-            connection, _ = self._server.accept()
-        except OSError:
-            return True
+    def _serve_connection(self, connection) -> None:
         try:
             connection.settimeout(0.3)
             request = connection.recv(4096).decode("utf-8", "replace").strip()
@@ -787,7 +829,32 @@ class App:
             pass
         finally:
             connection.close()
+
+    def _poll_control(self) -> bool:
+        if self._server is None:
+            self._control_poll = None
+            return False
+        try:
+            connection, _ = self._server.accept()
+        except (BlockingIOError, InterruptedError, OSError):
+            return True
+        self._serve_connection(connection)
         return True
+
+    def _on_connection(self, _fd: int, _condition) -> bool:
+        try:
+            connection, _ = self._server.accept()
+        except OSError:
+            return True
+        self._serve_connection(connection)
+        return True
+
+    def _mode_reply(self, requested: str) -> str:
+        mode = self._mode
+        if mode != requested:
+            return (f"mode = {mode} (configured {requested}; "
+                    "layer-shell unavailable)")
+        return f"mode = {mode}"
 
     def handle(self, request: str) -> str:
         parts = request.split()
@@ -810,7 +877,7 @@ class App:
             return "reloaded"
         if command in ("fullscreen", "overlay", "window"):
             self._set("mode", command)
-            return f"mode = {command}"
+            return self._mode_reply(command)
         if command == "preset":
             if not arguments:
                 return "error: preset needs a name"
@@ -835,6 +902,8 @@ class App:
             except (TypeError, ValueError) as error:
                 return f"error: {error}"
             self._set(command, value)
+            if command == "mode":
+                return self._mode_reply(str(value))
             shown = ("on" if value else "off") if isinstance(value, bool) else value
             return f"{command} = {shown if shown != '' else 'auto'}"
 
@@ -862,17 +931,21 @@ class App:
         render = (f"paused ({self._paused_reason})"
                   if self._paused_reason else "active")
         watched = self._watched_monitor()
+        mode = self._mode
+        mode_note = (f" (configured {config.mode}; layer-shell unavailable)"
+                     if mode != config.mode else "")
         lines = [
             f"{APP_NAME} {VERSION}  (pid {os.getpid()})",
+            f"platform  {platform_name()}",
             f"theme     {self.palette.name}",
             f"accent    {config.accent or 'auto'}",
             f"sclera    {config.sclera or 'auto'}",
             f"outline   {config.outline or 'auto'}",
             f"size      {config.size}",
-            f"mode      {config.mode} (interactive {'on' if config.interactive else 'off'}"
+            f"mode      {mode} (interactive {'on' if config.interactive else 'off'}"
             f", surface {self.window.get_width()}x{self.window.get_height()})"
-            + (" [fullscreen]" if config.mode == "window" and self._window_fullscreen
-               else ""),
+            + (" [fullscreen]" if mode == "window" and self._window_fullscreen
+               else "") + mode_note,
             f"render    {render}",
             f"backdrop  {config.backdrop}",
             f"shape     eye_ratio {config.eye_ratio:g}  spread {config.spread:g}  "

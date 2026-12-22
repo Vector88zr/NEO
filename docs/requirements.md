@@ -1,10 +1,10 @@
 # neo-eyes — Requirements
 
-**Document status:** shipped, v0.3.0 (M1–M5; includes the R1–R6 creature pass and the V12 theme pass)
+**Document status:** shipped, v0.3.0 (M1–M5; includes the R1–R6 creature pass, the V12 theme pass and the Windows port)
 **Baseline:** v0.1.0 (a single 1352-line `neo_eyes.py`); the program is now
 the `neo/` package with `neo_eyes.py` as its entry point (see README)
 **Owner:** @Vector88zr
-**Last updated:** 2026-12-21
+**Last updated:** 2026-12-22
 
 This document defines what neo-eyes must do before a release. It is the input
 for implementation, so every requirement is written to be verifiable: either
@@ -113,8 +113,8 @@ Three promises, in order of importance:
 
 | ID | Pri | Requirement |
 |----|-----|-------------|
-| F1 | P1 | Start, stop, and autostart are documented and tested on Omarchy: a Hyprland `exec-once` line plus an Omarchy autostart hook. Implemented in `neo/autostart.py`: `o.launch_on_start` in `~/.config/hypr/autostart.lua` (the Lua form of `exec-once`; classic `hyprland.conf` gets `exec-once = ...`) and `~/.config/omarchy/hooks/post-boot.d/neo-eyes`. |
-| F2 | P1 | The process pauses rendering when the session is locked or the output is off (DPMS), and resumes without a restart. Implemented in `neo/power.py`: polls Hyprland `j/locked` and `j/monitors` (falling back to `hyprctl`), watches the output the surface is on, stops the frame clock while paused, and exposes the reason as `render` in `ctl status`. |
+| F1 | P1 | Start, stop, and autostart are documented and tested on Omarchy: a Hyprland `exec-once` line plus an Omarchy autostart hook. Implemented in `neo/autostart.py`: `o.launch_on_start` in `~/.config/hypr/autostart.lua` (the Lua form of `exec-once`; classic `hyprland.conf` gets `exec-once = ...`) and `~/.config/omarchy/hooks/post-boot.d/neo-eyes`. On Windows it writes a marker-guarded `neo-eyes.cmd` to the current user's Startup folder, preferring `pythonw.exe` (W5). |
+| F2 | P1 | The process pauses rendering when the session is locked or the output is off (DPMS), and resumes without a restart. Implemented in `neo/power.py`: polls Hyprland `j/locked` and `j/monitors` (falling back to `hyprctl`), watches the output the surface is on, stops the frame clock while paused, and exposes the reason as `render` in `ctl status`. This is Hyprland-specific; on Windows the watcher timer is skipped and rendering stays on. |
 | F3 | P2 | Packaging: AUR `neo-eyes` (or `-git`), installs a desktop entry and the config example. |
 | F4 | P2 | A settings panel; implemented as `neo_eyes.py panel` (GTK 4, live preview, ctl-backed with config fallback). |
 
@@ -152,7 +152,7 @@ sphere behind real eyelids, without leaving the theme system.
 | N6 | Startup to first frame < 800 ms | time from exec to the surface appearing in `hyprctl layers` |
 | N7 | Cached surfaces never exceed the union of the eye bounding boxes, and the `fullscreen` surface is cut to the eyes rather than the output | code review + `hyprctl layers` |
 | N8 | Missing Hyprland socket, missing `hyprctl`, missing layer-shell: log one line, still render, never crash | run with `HYPRLAND_INSTANCE_SIGNATURE` unset |
-| N9 | No network access, ever | `strace -f -e trace=network` shows no connect |
+| N9 | No external network access, ever; the Windows control channel listens on loopback `127.0.0.1` only | `strace -f -e trace=network` shows no external connect; Windows endpoint review |
 | N10 | `reduced_motion = true` removes blinks-from-idle, squints, and mode animations | manual + config test |
 | N11 | All user-visible strings and errors go to stderr/stdout, never to a log file | code review |
 
@@ -284,8 +284,9 @@ control sockets).
 Deferred after `v0.3.0`: A8 (all outputs), C5–C6 (title-bar glance and
 curious tilt), D5 (`single`/`grid` compositions), D7 (blush and lashes) and
 F3 (AUR packaging). A7, E4, F1, F2, F4 and V11 have landed; D4's idle-drift
-easing note is superseded by the R5 glance saccades, and V12 (theme redesign
-and Iranian-deity palettes) landed after the `v0.3.0` tag.
+easing note is superseded by the R5 glance saccades, V12 (theme redesign and
+Iranian-deity palettes) landed after the `v0.3.0` tag, and the Windows port
+(W1–W8) landed on 2026-12-22.
 
 ## 10. Milestones
 
@@ -296,6 +297,7 @@ and Iranian-deity palettes) landed after the `v0.3.0` tag.
 | M3 — life | C3, C4, B4, N1–N7 measured | AC-3 and AC-4 pass; a measurement note is committed ✓ |
 | M4 — the look | V1–V9, contact sheet, measured cost | The eyes read as spheres with real lids at every size; `--selfcheck` holds the invariants ✓ |
 | M5 — polish and ship | A7, A9, E4, F1, F2, F4, V11, docs and README | Tag `v0.3.0`; autostart documented ✓ |
+| Platform — Windows port | W1–W8: window fallback, Win32 pointer/window tracking with DPI, TCP control, Startup launcher, platform paths | Offscreen selfcheck covers both control endpoints and Windows startup; Linux/Wayland behaviour unchanged ✓ (2026-12-22) |
 | Later | A8, C5–C6, D5, D7, F3 | — |
 
 ## 11. How to verify
@@ -310,6 +312,10 @@ and Iranian-deity palettes) landed after the `v0.3.0` tag.
 - Scripted: `python3 neo_eyes.py --selfcheck` renders nothing and checks the
   geometry grid, the linear scaling, and the config bounds; it exits non-zero
   on an overflow, a broken ratio, a missing gaze margin or a bad coercion.
+  It also checks the platform defaults and layer-shell fallback, the Win32
+  helper fallbacks, `pythonw.exe` launcher selection, the Windows Startup
+  install/remove round-trip and both control endpoint kinds (Unix socket and
+  loopback TCP) inside temp directories.
 - Measurement: `python3 tools/perf.py LABEL SECONDS -- <args>` (CPU, frames,
   PSS, startup, the app's own timers), `tools/frame_floor.py` for the GTK floor,
   and `ctl status` for the live counters; results and method are recorded in
@@ -437,3 +443,26 @@ notes match the shipped tree. Presets, the Omarchy/Hyprland autostart hooks,
 lock/DPMS pausing, multi-monitor pointer following, the settings panel and
 custom colours are documented alongside the existing features. AUR packaging
 (F3) is deliberately deferred to a later pass.
+
+## 13. Windows port (2026-12-22)
+
+The renderer, themes, geometry, panel and config model stay platform-neutral;
+only desktop integration is selected per platform. The Windows port keeps the
+same single-instance app, `ctl` protocol and settings panel.
+
+| ID | Pri | Requirement |
+|----|-----|-------------|
+| W1 | P0 | `neo/platform.py` owns platform facts: `DEFAULT_MODE` is `window` on Windows and `overlay` elsewhere, config lives in `%APPDATA%\neo-eyes\config.toml` on Windows (`~/.config/neo-eyes/config.toml` on POSIX), runtime state and the control endpoint live in `%LOCALAPPDATA%\neo-eyes\run` on Windows, and background launches prefer `pythonw.exe` when it exists. |
+| W2 | P0 | `neo/gtk.py` treats `Gtk4LayerShell` and `GLibUnix` as optional; `Gtk4LayerShell` is only required on Wayland. Without layer-shell (always on Windows), `overlay` and `fullscreen` requests fall back to `window` mode with one log line and a `ctl status` note instead of exiting, and Unix signal setup falls back to Python `signal` handlers. |
+| W3 | P0 | On Windows the pointer is read through Win32 `GetCursorPos` and the app window rectangle through `FindWindowW` + `GetClientRect`/`ClientToScreen`, scaled from device pixels to GTK logical pixels using the window/monitor DPI from `GetDpiForWindow`/`GetDpiForMonitor`. Only `ctypes` from the standard library is used; no extra runtime dependency. |
+| W4 | P0 | The control channel uses `AF_UNIX` on POSIX and a loopback TCP listener on `127.0.0.1` on Windows, publishing the chosen port in `control.port`; `ctl`, `probe_control` and the panel use the same protocol, and stale endpoint files are replaced on start and removed on quit. Commands that request an unavailable layer mode report the effective window mode. |
+| W5 | P0 | Windows autostart manages a marker-guarded `neo-eyes.cmd` launcher in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`: install is idempotent, status reports the state, remove deletes only a launcher written by neo-eyes, and a foreign file is never overwritten. |
+| W6 | P0 | Linux/Wayland behaviour is unchanged: gtk4-layer-shell, Hyprland pointer/window IPC, Omarchy theme following and hooks, `AF_UNIX` control and lock/DPMS pausing remain the defaults. On Windows the Hyprland lock/DPMS watcher is skipped and Omarchy theme lookup falls back to the default palette without warnings unless `theme = "omarchy"` was explicitly chosen. |
+| W7 | P0 | The panel starts the eyes detached on Windows with `DETACHED_PROCESS` and `pythonw.exe` when available; its preview uses the same platform window tracker. |
+| W8 | P1 | `--selfcheck` and the docs cover the platform layer without needing a Windows session: mode fallback, config template default, `pythonw.exe` selection, Startup formatting/install/remove, and both Unix-socket and loopback-TCP control endpoints in temporary directories. |
+
+Known Windows limitation: session-lock and DPMS pausing are Hyprland-only
+(F2); Windows keeps rendering while the session is rendered. `overlay` and
+`fullscreen` remain Wayland layer-shell modes and are not available as
+borderless/transparent overlays on Windows; `window` and its F11 fullscreen
+are the supported presentation there.

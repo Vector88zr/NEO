@@ -1,8 +1,11 @@
-"""Autostart for Hyprland and Omarchy.
+"""Autostart for Hyprland/Omarchy and Windows.
 
-    python3 neo_eyes.py autostart [status|install|remove] [hook|hyprland|all]
+    python3 neo_eyes.py autostart [status|install|remove]
+                                   [hook|hyprland|all]      # Linux
+    python neo_eyes.py autostart [status|install|remove]
+                                  [startup|all]             # Windows
 
-Two independent hooks are supported:
+Two independent hooks are supported on Linux:
 
 * the Omarchy post-boot hook,
   ``~/.config/omarchy/hooks/post-boot.d/neo-eyes``, which starts the app
@@ -12,9 +15,14 @@ Two independent hooks are supported:
   absent but a classic ``hyprland.conf`` exists, an ``exec-once = ...`` line
   is added there instead.
 
-Both are idempotent: the installer replaces its own marker blocks and never
-touches a file it did not write. ``neo-eyes`` is single-instance, so if both
-hooks run at login the second launch exits by itself.
+On Windows the installer writes a marked ``neo-eyes.cmd`` launcher into the
+current user's Startup folder
+(``%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup``), preferring
+``pythonw.exe`` so no console window appears at login.
+
+Every hook is idempotent: the installer replaces its own marker blocks and
+never touches a file it did not write. ``neo-eyes`` is single-instance, so if
+both Linux hooks run at login the second launch exits by itself.
 """
 
 from __future__ import annotations
@@ -22,10 +30,12 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
 from . import APP_NAME
+from .platform import IS_WINDOWS, windowed_python
 
 HOOK_MARKER = "# neo-eyes autostart"
 HYPR_MARKER = "-- neo-eyes autostart"          # Lua comment
@@ -209,6 +219,117 @@ USAGE = """usage: neo_eyes.py autostart [status|install|remove] [hook|hyprland|a
   remove [target]         remove them again (target defaults to all)"""
 
 
+# --------------------------------------------------------------------------- #
+#  Windows Startup folder
+# --------------------------------------------------------------------------- #
+
+WIN_MARKER = "rem neo-eyes autostart"
+WINDOWS_TARGETS = ("all", "startup")
+
+
+def _windows_appdata() -> Path:
+    return Path(os.environ.get("APPDATA")
+                or Path.home() / "AppData" / "Roaming")
+
+
+def startup_path() -> Path:
+    return (_windows_appdata() / "Microsoft" / "Windows" / "Start Menu"
+            / "Programs" / "Startup" / f"{APP_NAME}.cmd")
+
+
+def windows_launch_command() -> str:
+    return subprocess.list2cmdline([windowed_python(), str(entry_script())])
+
+
+def startup_script() -> str:
+    lines = (
+        "@echo off",
+        WIN_MARKER,
+        "rem Installed by: python neo_eyes.py autostart install",
+        "rem Removed by:   python neo_eyes.py autostart remove",
+        f'start "" {windows_launch_command()}',
+    )
+    return "\r\n".join(lines) + "\r\n"
+
+
+def startup_installed() -> bool:
+    path = startup_path()
+    try:
+        return path.is_file() and WIN_MARKER in path.read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
+def install_startup() -> None:
+    path = startup_path()
+    if path.exists():
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if WIN_MARKER not in text:
+            raise ValueError(
+                f"refusing to overwrite {path}: not written by {APP_NAME}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(startup_script(), encoding="utf-8", newline="")
+    print(f"installed startup entry: {path}")
+
+
+def remove_startup() -> None:
+    path = startup_path()
+    if not path.exists():
+        print(f"startup entry not installed: {path}")
+        return
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if WIN_MARKER not in text:
+        raise ValueError(f"refusing to remove {path}: not written by {APP_NAME}")
+    path.unlink()
+    print(f"removed startup entry: {path}")
+
+
+USAGE_WINDOWS = """usage: neo_eyes.py autostart [status|install|remove] [startup|all]
+
+  status                  show whether the Startup entry is installed
+  install [target]        install the Windows Startup launcher (pythonw)
+  remove [target]         remove it again (target defaults to all)"""
+
+
+def _run_windows_autostart(arguments: list[str]) -> int:
+    if arguments and arguments[0].lower() in ("help", "-h", "--help"):
+        print(USAGE_WINDOWS)
+        return 0
+    if not arguments or arguments[0].lower() in ("status", "show"):
+        if len(arguments) > 1:
+            print(USAGE_WINDOWS, file=sys.stderr)
+            return 2
+        path = startup_path()
+        state = "installed" if startup_installed() else (
+            "not installed" if path.exists() else "missing")
+        print(f"startup       {state:<13} {path}")
+        return 0
+    action = arguments[0].lower()
+    if action not in ("install", "remove"):
+        print(USAGE_WINDOWS, file=sys.stderr)
+        return 2
+    target = arguments[1].lower() if len(arguments) == 2 else "all"
+    if target not in WINDOWS_TARGETS:
+        print(f"error: target must be one of {', '.join(WINDOWS_TARGETS)}",
+              file=sys.stderr)
+        return 2
+    if len(arguments) > 2:
+        print(USAGE_WINDOWS, file=sys.stderr)
+        return 2
+    try:
+        if action == "install":
+            install_startup()
+            print("takes effect at the next login; "
+                  "start it now with: python neo_eyes.py")
+        else:
+            remove_startup()
+    except (OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _status() -> int:
     hook = hook_path()
     hook_state = "installed" if hook_installed() else (
@@ -226,6 +347,8 @@ def _status() -> int:
 
 
 def run_autostart(arguments: list[str]) -> int:
+    if IS_WINDOWS:
+        return _run_windows_autostart(arguments)
     if arguments and arguments[0].lower() in ("help", "-h", "--help"):
         print(USAGE)
         return 0

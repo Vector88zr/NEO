@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""neo-eyes - a lightweight, theme-aware xeyes for Wayland/Hyprland.
+"""neo-eyes - a lightweight, theme-aware xeyes for Linux/Wayland and Windows.
 
 This file is only the entry point; the program lives in the ``neo`` package
 (see ``neo/__init__.py`` for the map).  Run it directly:

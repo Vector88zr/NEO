@@ -5,7 +5,8 @@
 </p>
 
 A tiny pair of eyes that follow your pointer on Wayland — an `xeyes` for the
-modern desktop. Python, GTK 4, one transparent layer-shell surface.
+modern desktop. Python, GTK 4, one transparent layer-shell surface on Linux,
+and a normal resizable window on Windows.
 
 ## Features
 
@@ -25,6 +26,13 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
   `Escape` or a double click leaves fullscreen. `backdrop = "black"` keeps the
   stage pure black
 - **Click-through overlay**: transparent, always on top, never in the way
+  (Linux/Wayland layer shell)
+- **Windows support**: the same renderer and settings run as a normal GTK 4
+  window on Windows 10/11. The pointer comes from Win32 `GetCursorPos`, the
+  window rectangle from `GetClientRect`/`ClientToScreen` with per-monitor DPI
+  scaling, changes still go over `ctl`/the panel through a loopback control
+  channel, and autostart uses the Startup folder — all with the standard
+  library's `ctypes`, no new runtime dependency
 - **Theme aware**: picks up the Omarchy accent colour and light/dark mode,
   mixing it deeper into the iris so a desktop theme switch reads clearly, and
   follows live when you switch themes
@@ -52,9 +60,9 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
   blink masks the eye instead of squashing it, so the iris stays round
 - **Change it while it runs**: edit the config (applied within a second) or
   talk to the running instance with `ctl`
-- **Pauses when you are away**: stops its frame clock while the session is
-  locked or the eye's output is off (DPMS), and resumes without a restart;
-  `ctl status` shows `render paused (…)` while stopped
+- **Pauses when you are away** (Linux/Hyprland): stops its frame clock
+  while the session is locked or the eye's output is off (DPMS), and resumes
+  without a restart; `ctl status` shows `render paused (…)` while stopped
 - **A small settings panel**: `python3 neo_eyes.py panel` opens a GTK 4
   window with a live preview of the real renderer — theme, accent, sclera,
   outline, shape, placement and life toggles, with Refresh and Quit eyes
@@ -67,8 +75,12 @@ modern desktop. Python, GTK 4, one transparent layer-shell surface.
 
 ## Requirements
 
-- Hyprland (pointer position comes from the Hyprland IPC socket)
-- GTK 4, PyGObject, pycairo, gtk4-layer-shell
+- **Linux/Wayland**: Hyprland (pointer position comes from the Hyprland IPC
+  socket), GTK 4, PyGObject, pycairo, gtk4-layer-shell
+- **Windows 10/11**: GTK 4, PyGObject, pycairo — gtk4-layer-shell is not
+  needed; the Win32 pointer/window helpers use the standard library's
+  `ctypes` (GTK 4 is available through MSYS2, gvsbuild or an existing GTK
+  runtime)
 - Python 3.11+
 
 On Arch:
@@ -77,15 +89,26 @@ On Arch:
 sudo pacman -S python-gobject python-cairo gtk4 gtk4-layer-shell
 ```
 
+On Windows, with MSYS2 as an example:
+
+```sh
+pacman -S mingw-w64-x86_64-python-gobject mingw-w64-x86_64-python-cairo \
+          mingw-w64-x86_64-gtk4
+```
+
 ## Run
 
 ```sh
 python3 neo_eyes.py
 ```
 
-Stop it with `Ctrl+C`, `neo_eyes.py ctl quit`, or `pkill -f neo_eyes.py`.
+On Windows use `python neo_eyes.py` (or `py neo_eyes.py`). Stop it with
+`Ctrl+C`, `neo_eyes.py ctl quit`, or `pkill -f neo_eyes.py` on Linux.
 
-The first run writes a commented config to `~/.config/neo-eyes/config.toml`.
+The first run writes a commented config to `~/.config/neo-eyes/config.toml`
+on Linux, and to `%APPDATA%\neo-eyes\config.toml` on Windows. On Windows
+`mode` defaults to `"window"`; an `overlay` or `fullscreen` request logs a
+notice and runs in a normal window, because gtk4-layer-shell is Wayland-only.
 
 ## Autostart
 
@@ -113,6 +136,20 @@ single-instance, a login that runs both hooks is harmless. Changes apply at
 the next login — start it now with `python3 neo_eyes.py` or the panel's
 **Start eyes** button.
 
+On Windows the same command manages a Startup-folder launcher:
+
+```sh
+python neo_eyes.py autostart install startup
+python neo_eyes.py autostart status
+python neo_eyes.py autostart remove
+```
+
+It writes a marked `neo-eyes.cmd` into
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`, preferring
+`pythonw.exe` when present so no console window appears at login. A file
+without the neo-eyes marker is never overwritten, and `remove` deletes only
+that launcher.
+
 ## Change settings
 
 Everything can be changed at runtime. Edit the config file and save — the
@@ -137,6 +174,7 @@ wander = true
 shadow = true
 click_through = true
 mode = "overlay"      # overlay | fullscreen | window
+                      # (window is the default and fallback on Windows)
 backdrop = "glow"     # window mode: glow | black
 interactive = false
 reduced_motion = false
@@ -191,6 +229,11 @@ window is a normal client (Hyprland tiles it unless you float it), and
 placement, mode and the life toggles together; it leaves theme, accent,
 sclera, outline, monitor, fps, opacity and reduced_motion alone.
 
+The control channel is an `AF_UNIX` socket under `$XDG_RUNTIME_DIR/neo-eyes`
+on Linux. On Windows the app binds a loopback TCP port on `127.0.0.1` and
+publishes it in `%LOCALAPPDATA%\neo-eyes\run\control.port`, so `ctl` and the
+panel work with the same commands and protocol.
+
 `default` keeps NEO's original emerald creature. The other full themes name
 their own iris base, sclera highlight and edge, while the pupil, lids and
 seam are derived by the same rules. `auto` and `omarchy` follow the desktop
@@ -234,7 +277,7 @@ python3 neo_eyes.py --init-config      # write the default config and exit
 python3 neo_eyes.py --list-themes
 python3 neo_eyes.py --version         # print the release version
 python3 neo_eyes.py panel              # GTK 4 settings panel with live preview
-python3 neo_eyes.py autostart install  # Omarchy + Hyprland startup hooks
+python3 neo_eyes.py autostart install  # Linux hooks (Windows: startup target)
 python3 neo_eyes.py --selfcheck     # geometry and config invariants, no window
 python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 ```
@@ -245,7 +288,7 @@ python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 
 ```
 neo/
-  bootstrap.py    preload gtk4-layer-shell before Gtk (link order)
+  bootstrap.py    preload gtk4-layer-shell before Gtk (Linux link order)
   cli.py          argument parsing and startup
   app.py          the window, the layer surface, the idle loop and the socket
   config.py       settings, the TOML file, live updates and overrides
@@ -254,20 +297,22 @@ neo/
   view.py         state, gaze, blinking and the frame tick
   render.py       the painting: sprite caches, masked lids, iris detail
   scene.py        the window stage: glow, mist, vignette and sparse dust
-  control.py      the control socket client and its help text
+  control.py      the control channel client/server helpers and help text
   panel.py        the GTK 4 settings window with a live preview
-  autostart.py    the Omarchy post-boot hook and Hyprland autostart line
+  autostart.py    Omarchy/Hyprland hooks and the Windows Startup launcher
   monitors.py     output matching and pointer-to-monitor lookup
-  power.py        the lock / DPMS pause watcher (F2)
+  platform.py     platform facts: default mode, paths, launcher, capabilities
+  windows.py      Win32 pointer, window rectangle and DPI helpers (ctypes)
+  power.py        the lock / DPMS pause watcher (F2, Linux/Hyprland)
   selfcheck.py    the offscreen invariants (`--selfcheck`)
-  hyprland.py     the pointer and the focused window via Hyprland's IPC
+  hyprland.py     Hyprland pointer/window and platform backend selection
   expression.py   the lid pose shared by blink, doze and squint
   paths.py, colour.py, draw.py, util.py, gtk.py
 
 tools/
-  perf.py         CPU, frames, PSS, startup, the app's own timers
-  frame_floor.py  what a bare GTK layer surface costs per frame
-  contact_sheet.py  the 1:1 sheets in docs/screenshots/
+  perf.py         CPU, frames, PSS, startup, the app's own timers (Linux)
+  frame_floor.py  what a bare GTK layer surface costs per frame (Linux/Wayland)
+  contact_sheet.py  the 1:1 sheets in docs/screenshots/ (cross-platform)
 ```
 
 The full survey is in [docs/requirements.md](docs/requirements.md) and the
@@ -300,8 +345,19 @@ measurements in [docs/performance.md](docs/performance.md).
   if the socket is unavailable) and resumes on the same poll when the screen
   is back. A stranded lock (`LOCK` in `solitaryBlockedBy`) also pauses;
   missing compositor state fails open so the eyes keep rendering.
-- The pointer position is read from the Hyprland command socket. At rest the
-  sampling rate drops to 10 Hz; a moving pointer is sampled at `fps`.
+- The pointer position is read from the Hyprland command socket on Linux. At
+  rest the sampling rate drops to 10 Hz; a moving pointer is sampled at `fps`.
+- **Platforms**: `neo/platform.py` chooses the default mode, config and
+  runtime paths, and the background launcher (`pythonw.exe` on Windows);
+  `neo/gtk.py` treats gtk4-layer-shell and GLibUnix as optional. Without
+  layer-shell (always on Windows, or on a compositor that lacks it),
+  `overlay` and `fullscreen` fall back to the normal window with a log line
+  and a note in `ctl status`. On Windows the pointer comes from Win32
+  `GetCursorPos`, the window rectangle from `GetClientRect`/`ClientToScreen`
+  (scaled by monitor DPI), and the control server uses a loopback TCP port
+  published in the runtime folder. Linux/Wayland keeps the layer-shell,
+  Hyprland IPC and Omarchy paths unchanged, and its lock/DPMS pause watcher
+  is skipped on Windows.
 - **Multi-monitor**: outputs are matched by connector rather than object
   identity, and a global pointer point is matched against each monitor's
   logical `GdkMonitor` geometry. In auto overlay and fullscreen the pair
@@ -383,6 +439,9 @@ wakes — is included in this release.
 - [x] a small settings panel
 - [x] Omarchy autostart hook
 - [x] pause rendering when the session is locked or an output is off (DPMS)
+- [x] Windows port: window-first GTK 4 build, Win32 pointer/window tracking
+      with DPI scaling, TCP control channel, Startup-folder autostart,
+      Windows paths and docs
 - [ ] packaging (AUR)
 
 ## License

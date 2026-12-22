@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from .colour import luminance, mix, parse_hex, saturation, shade
 from .paths import XDG_CONFIG_HOME
+from .platform import supports_omarchy
 from .util import log
 
 if TYPE_CHECKING:  # config imports this module for the theme names
@@ -112,6 +113,8 @@ class Palette:
 
 
 def _omarchy_colors() -> dict | None:
+    if not supports_omarchy():
+        return None
     path = omarchy_colors_path()
     if path is None:
         return None
@@ -122,6 +125,8 @@ def _omarchy_colors() -> dict | None:
 
 
 def omarchy_colors_path() -> Path | None:
+    if not supports_omarchy():
+        return None
     for path in (
         Path.home() / ".local/state/omarchy/current/theme/colors.toml",
         XDG_CONFIG_HOME / "omarchy/current/theme/colors.toml",
@@ -153,6 +158,8 @@ def omarchy_colors_path() -> Path | None:
 
 def omarchy_signature() -> tuple:
     """Changes when the desktop theme switches, so 'auto' can follow it."""
+    if not supports_omarchy():
+        return ()
     paths = [
         Path.home() / ".local/state/omarchy/current/theme.name",
         XDG_CONFIG_HOME / "omarchy/current/theme.name",

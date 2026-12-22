@@ -1,4 +1,4 @@
-"""Measure a running neo-eyes: CPU, frames, memory, startup.
+"""Measure a running neo-eyes on Linux/Wayland: CPU, frames, memory, startup.
 
     perf.py LABEL SECONDS -- <neo-eyes args>
 

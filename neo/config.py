@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .colour import parse_hex
 from .palette import THEME_NAMES
+from .platform import DEFAULT_MODE
 from .util import log
 
 # --------------------------------------------------------------------------- #
@@ -116,7 +117,8 @@ click_through = true
 # "overlay" is a small pair anchored to an edge; "fullscreen" puts the pair in
 # the middle of the output, as large as the 28% height cap allows; "window" is
 # a normal resizable app window with a dark stage behind the eyes (F11 or
-# Super+F fullscreens it).
+# Super+F fullscreens it). On Windows "window" is the default and fallback;
+# overlay/fullscreen need gtk4-layer-shell on Wayland/Hyprland.
 mode = "overlay"
 
 # Window mode backdrop: "glow" derives a dark emerald scene from the iris,
@@ -133,7 +135,7 @@ reduced_motion = false
 # Restrict to a monitor connector name (e.g. "HDMI-A-1"). Empty = follow the
 # pointer across outputs.
 monitor = ""
-'''
+'''.replace('mode = "overlay"', f'mode = "{DEFAULT_MODE}"')
 
 
 @dataclass(slots=True)
@@ -157,7 +159,7 @@ class Config:
     sleep_after: int = 60
     reactive: bool = True
     click_through: bool = True
-    mode: str = "overlay"
+    mode: str = DEFAULT_MODE
     backdrop: str = "glow"
     interactive: bool = False
     reduced_motion: bool = False

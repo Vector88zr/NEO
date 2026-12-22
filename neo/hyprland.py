@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from .paths import XDG_RUNTIME_DIR
+from .platform import IS_WINDOWS
 
 
 # --------------------------------------------------------------------------- #
@@ -35,6 +36,8 @@ class HyprCursor:
         return path if path.exists() else None
 
     def pos(self) -> tuple[float, float] | None:
+        if IS_WINDOWS:
+            return None
         path = self._socket_path()
         if path is not None:
             try:
@@ -74,7 +77,7 @@ class WindowTracker:
         self._hyprctl = shutil.which("hyprctl")
 
     def refresh(self) -> None:
-        if not self._hyprctl:
+        if IS_WINDOWS or not self._hyprctl:
             return
         try:
             result = subprocess.run(
@@ -109,3 +112,19 @@ class WindowTracker:
                 w, h = client.get("size", [0, 0])
                 self.rect = (float(x), float(y), float(w), float(h))
                 return
+
+
+def make_cursor():
+    """The best pointer source for this platform."""
+    if IS_WINDOWS:
+        from .windows import Win32Cursor
+        return Win32Cursor()
+    return HyprCursor()
+
+
+def make_window_tracker(namespace: str):
+    """The best surface-rectangle tracker for this platform."""
+    if IS_WINDOWS:
+        from .windows import Win32WindowTracker
+        return Win32WindowTracker(namespace)
+    return WindowTracker(namespace)

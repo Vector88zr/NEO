@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from .paths import XDG_RUNTIME_DIR
+from .platform import IS_WINDOWS
 from .util import log
 
 POLL_MS = 500
@@ -139,6 +140,9 @@ class PauseMonitor:
         return result.stdout if result.returncode == 0 else None
 
     def poll(self, monitor: str | None = None) -> str | None:
+        if IS_WINDOWS:
+            # Lock/DPMS polling is Hyprland-specific; Windows keeps rendering.
+            return None
         locked = self._request("j/locked")
         monitors = self._request("j/monitors")
         if locked is None or monitors is None:

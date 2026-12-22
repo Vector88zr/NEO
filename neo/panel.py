@@ -14,7 +14,6 @@ opacity and colour changes are visible before you look away from the panel.
 
 from __future__ import annotations
 
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -29,10 +28,11 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 from . import APP_NAME  # noqa: E402
 from .config import (BACKDROPS, MODES, POSITIONS, _coerce,  # noqa: E402
                      load_config, update_config_file)
-from .hyprland import WindowTracker  # noqa: E402
+from .control import send_control  # noqa: E402
+from .hyprland import make_window_tracker  # noqa: E402
 from .palette import THEME_NAMES, build_palette  # noqa: E402
 from .paths import CONFIG_PATH  # noqa: E402, F401  (documented default)
-from .paths import CONTROL_SOCKET  # noqa: E402
+from .platform import IS_WINDOWS, windowed_python  # noqa: E402
 from .view import EyesView  # noqa: E402
 
 CSS = """
@@ -57,20 +57,7 @@ class _StillCursor:
 
 def _send(command: str) -> str | None:
     """Send one control command; None when the app is not running."""
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(1.5)
-            sock.connect(str(CONTROL_SOCKET))
-            sock.sendall(command.encode())
-            chunks = []
-            while True:
-                chunk = sock.recv(4096)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-    except OSError:
-        return None
-    return b"".join(chunks).decode("utf-8", "replace").strip()
+    return send_control(command, timeout=1.5)
 
 
 def _ctl_text(value) -> str:
@@ -529,7 +516,8 @@ class Panel:
 
     def _draw_preview(self, _area, cr, width: int, height: int) -> None:
         view = EyesView(self.config, build_palette(self.config),
-                        _StillCursor(), WindowTracker("neo-eyes-panel"))
+                        _StillCursor(),
+                        make_window_tracker("neo-eyes-panel"))
         view.width, view.height = float(width), float(height)
         view.look = [(0.0, 0.0), (0.0, 0.0)]
         view.draw(None, cr, width, height)
@@ -603,18 +591,22 @@ class Panel:
     def _start_eyes(self) -> None:
         """Launch the app detached, like nohup, but without a shell."""
         script = Path(__file__).resolve().parent.parent / "neo_eyes.py"
-        arguments = [sys.executable, str(script), "--config",
+        arguments = [windowed_python(), str(script), "--config",
                      str(self.config_path)]
+        options = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+            "cwd": str(script.parent),
+        }
+        if IS_WINDOWS:
+            options["creationflags"] = (subprocess.DETACHED_PROCESS
+                                        | subprocess.CREATE_NEW_PROCESS_GROUP)
+        else:
+            options["start_new_session"] = True
         try:
-            process = subprocess.Popen(
-                arguments,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-                close_fds=True,
-                cwd=str(script.parent),
-            )
+            process = subprocess.Popen(arguments, **options)
         except OSError as error:
             self._flash(f"cannot start: {error}", warn=True)
             return

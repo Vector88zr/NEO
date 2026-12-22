@@ -1,4 +1,4 @@
-"""What does one composited frame cost in GTK4 on a layer surface here?
+"""What does one composited frame cost in GTK4 on a Linux layer surface here?
 
 A minimal overlay: 360x170 transparent layer surface, a tick callback that
 paints a solid eye-sized ellipse at 30 Hz, no cairo gradients, no irises.

@@ -14,6 +14,7 @@ from .config import (BACKDROPS, CONFIG_TEMPLATE, MODES, POSITIONS, _coerce,
 from .control import run_ctl
 from .palette import BUILTIN_THEMES, THEME_NAMES, _omarchy_colors
 from .paths import CONFIG_PATH
+from .platform import platform_name
 from .selfcheck import selfcheck
 from .util import log
 
@@ -21,7 +22,7 @@ from .util import log
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=Path(sys.argv[0]).name or "neo_eyes.py",
-        description="A lightweight xeyes for Wayland/Hyprland.",
+        description="A lightweight xeyes for Linux/Wayland and Windows.",
         epilog="Run 'neo_eyes.py ctl help' to change settings of a running instance.",
     )
     parser.add_argument("--config", type=Path, default=CONFIG_PATH,
@@ -94,6 +95,7 @@ def main(argv: list[str]) -> int:
     if arguments.list_themes:
         print("built-in:", ", ".join(BUILTIN_THEMES))
         print("special:  auto, omarchy")
+        print(f"platform: {platform_name()}")
         colors = _omarchy_colors()
         print("omarchy:  detected" if colors else "omarchy:  not found")
         return 0
