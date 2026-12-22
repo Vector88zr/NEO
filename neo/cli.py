@@ -8,14 +8,11 @@ import sys
 from pathlib import Path
 
 from . import APP_NAME, VERSION
-from .app import App
 from .config import (BACKDROPS, CONFIG_TEMPLATE, MODES, POSITIONS, _coerce,
                      apply_overrides, load_config)
-from .control import run_ctl
 from .palette import BUILTIN_THEMES, THEME_NAMES, _omarchy_colors
 from .paths import CONFIG_PATH
 from .platform import platform_name
-from .selfcheck import selfcheck
 from .util import log
 
 
@@ -77,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str]) -> int:
     if argv and argv[0] == "ctl":
+        from .control import run_ctl
         return run_ctl(argv[1:])
     if argv and argv[0] == "panel":
         from .panel import run_panel
@@ -101,6 +99,7 @@ def main(argv: list[str]) -> int:
         return 0
 
     if arguments.selfcheck:
+        from .selfcheck import selfcheck
         return selfcheck()
 
     if arguments.init_config:
@@ -134,6 +133,9 @@ def main(argv: list[str]) -> int:
             parser.error(str(error))
 
     config = apply_overrides(load_config(arguments.config), overrides)
+    # GTK is only needed when the eyes, panel or an offscreen pixel check
+    # actually starts, not for ctl/version/--list-themes/autostart commands.
+    from .app import App
     app = App(config, arguments.config, overrides,
               demo=arguments.demo, duration=arguments.duration)
     return app.run()

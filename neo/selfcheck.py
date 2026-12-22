@@ -18,7 +18,7 @@ from . import APP_NAME, autostart, control as control_module
 from . import platform as platform_module
 from .colour import parse_hex
 from .config import (CONFIG_TEMPLATE, MODES, POSITIONS, PRESETS, Config,
-                     _coerce, parse_size, preset_values)
+                     _coerce, load_config, parse_size, preset_values)
 from .geometry import GAZE_MARGIN, eye_shapes, gaze_reach, iris_radius
 from .hyprland import (HyprCursor, WindowTracker, make_cursor,
                        make_window_tracker)
@@ -171,6 +171,16 @@ def selfcheck(stream=sys.stdout) -> int:
         check(False, "config: position = 'left' was accepted")
     except ValueError:
         pass
+
+    # Windows editors often save a UTF-8 BOM; it must not hide the settings.
+    with tempfile.TemporaryDirectory(prefix="neo-eyes-bom-") as tmp:
+        bom_path = Path(tmp) / "config.toml"
+        bom_path.write_text('theme = "mono"\nopacity = 0.4\n',
+                            encoding="utf-8-sig")
+        bom_config = load_config(bom_path)
+        check(bom_config.theme == "mono"
+              and abs(bom_config.opacity - 0.4) < 1e-6,
+              "config: a UTF-8 BOM made the config unreadable")
 
     # E4: every preset is a valid, coherent bundle, and bad names are refused.
     for name, values in PRESETS.items():
@@ -432,7 +442,10 @@ def selfcheck(stream=sys.stdout) -> int:
     # S2: the lids are a mask, so a blink must never stretch the eye and the
     # iris must be hidden exactly when the lids meet.
     def rest_view() -> "EyesView":
-        config = Config(theme="mono", shadow=False)
+        # Overlay explicitly: these pixel checks assume a transparent surface,
+        # independent of the platform default (window on Windows paints an
+        # opaque stage behind the eyes).
+        config = Config(theme="mono", shadow=False, mode="overlay")
         view = EyesView(config, build_palette(config), HyprCursor(),
                         WindowTracker("neo-eyes"))
         view.width, view.height = 360.0, 170.0
@@ -758,7 +771,8 @@ def selfcheck(stream=sys.stdout) -> int:
           f"R4: the resting eye shows no mint sclera ({edge:.2f})")
 
     # V11 in pixels: a custom sclera actually reaches the eye's white.
-    red_config = Config(theme="mono", shadow=False, sclera="#ff3b30")
+    red_config = Config(theme="mono", shadow=False, sclera="#ff3b30",
+                        mode="overlay")
     red_view = EyesView(red_config, build_palette(red_config), HyprCursor(),
                         WindowTracker("neo-eyes"))
     red_view.width, red_view.height = 360.0, 170.0

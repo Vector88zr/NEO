@@ -251,7 +251,7 @@ def load_config(path: Path) -> Config:
     if not path.is_file():
         return config
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, tomllib.TOMLDecodeError) as error:
         log(f"cannot read {path}: {error}")
         return config
@@ -278,7 +278,7 @@ def _format_value(value) -> str:
 def update_config_file(path: Path, updates: dict) -> None:
     """Patch keys in place so comments and ordering survive."""
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
     except OSError:
         lines = CONFIG_TEMPLATE.splitlines()
     for key, value in updates.items():

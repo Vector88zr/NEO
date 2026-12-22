@@ -174,6 +174,9 @@ class App:
         self.area = Gtk.DrawingArea()
         self.area.set_draw_func(self.view.draw)
         self.window.set_child(self.area)
+        bind_tracker = getattr(self.tracker, "bind_widgets", None)
+        if bind_tracker is not None:
+            bind_tracker(self.window, self.area)
         self.window.connect("realize", lambda *_: self._apply_input_region())
         self.window.connect("map", lambda *_: self._apply_input_region())
 
@@ -273,6 +276,11 @@ class App:
         """
         key = self._mode_key()
         if key == getattr(self, "_built_key", None):
+            # The effective mode did not change (for example a Windows or
+            # no-layer-shell fallback where overlay/fullscreen/window all
+            # resolve to window), but the configured size or backdrop may
+            # have: re-apply the window state without rebuilding the surface.
+            self._apply_window_state()
             self._apply_input_region()
             return
         old = self.window
@@ -614,6 +622,8 @@ class App:
         """Apply a new configured size to an already-mapped normal window."""
         if self.window.get_width() == width and self.window.get_height() == height:
             return
+        if IS_WINDOWS and not self._window_fullscreen and self._resize_win32(width, height):
+            return
         self.window.set_size_request(width, height)
 
         def relax() -> bool:
@@ -621,6 +631,17 @@ class App:
             return False
 
         GLib.idle_add(relax)
+
+    def _resize_win32(self, width: int, height: int) -> bool:
+        """Shrink or grow a mapped window through the Win32 client area."""
+        surface = self.window.get_surface()
+        if surface is None:
+            return False
+        # Keep GTK's CSD shadow margins around the window widget.
+        extra_w = max(0, surface.get_width() - self.window.get_width())
+        extra_h = max(0, surface.get_height() - self.window.get_height())
+        from .windows import resize_window
+        return resize_window(APP_NAME, width + extra_w, height + extra_h)
 
     def _apply_input_region(self) -> None:
         """Empty by default: the eyes are click-through.

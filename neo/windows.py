@@ -48,6 +48,11 @@ if _IS_WINDOWS:
     _user32.ClientToScreen.restype = wintypes.BOOL
     _user32.MonitorFromPoint.argtypes = [_POINT, wintypes.DWORD]
     _user32.MonitorFromPoint.restype = ctypes.c_void_p
+    _user32.SetWindowPos.argtypes = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    ]
+    _user32.SetWindowPos.restype = wintypes.BOOL
     _get_dpi_for_window = getattr(_user32, "GetDpiForWindow", None)
     if _get_dpi_for_window is not None:
         _get_dpi_for_window.argtypes = [wintypes.HWND]
@@ -94,6 +99,30 @@ def _dpi_for_point(x: int, y: int) -> float:
     return 1.0
 
 
+def resize_window(title: str, width: float, height: float) -> bool:
+    """Resize a GTK top-level's Win32 client area to a logical size.
+
+    GTK 4 has no way to shrink an already mapped window (set_size_request
+    only raises the minimum), so a live size change that makes the window
+    smaller is applied directly on the native window.
+    """
+    if not _IS_WINDOWS or width <= 0 or height <= 0:
+        return False
+    hwnd = _user32.FindWindowW(None, title)
+    if not hwnd:
+        return False
+    try:
+        scale = _dpi_for_window(hwnd)
+        physical_w = max(1, int(round(width * scale)))
+        physical_h = max(1, int(round(height * scale)))
+        return bool(_user32.SetWindowPos(
+            hwnd, None, 0, 0, physical_w, physical_h,
+            0x0002 | 0x0004 | 0x0010,  # NOMOVE | NOZORDER | NOACTIVATE
+        ))
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 class Win32Cursor:
     """Reads the global pointer with GetCursorPos (no subprocess per poll)."""
 
@@ -121,6 +150,49 @@ class Win32WindowTracker:
     def __init__(self, namespace: str) -> None:
         self.namespace = namespace
         self.rect: tuple[float, float, float, float] | None = None
+        self._window = None
+        self._area = None
+
+    def bind_widgets(self, window, area=None) -> None:
+        """Attach the GTK window/drawing area so the rect covers the eyes.
+
+        On Windows GTK 4 draws its client-side titlebar and CSD shadow
+        margins inside the Win32 client area, so GetClientRect is larger
+        than the DrawingArea the eyes are painted into.  The widget geometry
+        tells us the real content rectangle.
+        """
+        self._window = window
+        self._area = area
+
+    def _widget_rect(self) -> tuple[float, float, float, float] | None:
+        """Content rect in logical surface coordinates, or None."""
+        window, area = self._window, self._area
+        if window is None or area is None:
+            return None
+        try:
+            surface = window.get_surface()
+            if surface is None:
+                return None
+            window_w = float(window.get_width())
+            window_h = float(window.get_height())
+            surface_w = float(surface.get_width())
+            surface_h = float(surface.get_height())
+            ok, bounds = area.compute_bounds(window)
+            if ok and bounds.get_width() > 0 and bounds.get_height() > 0:
+                ax, ay = bounds.get_x(), bounds.get_y()
+                aw, ah = bounds.get_width(), bounds.get_height()
+            else:
+                ax, ay = 0.0, 0.0
+                aw, ah = float(area.get_width()), float(area.get_height())
+            if aw <= 0 or ah <= 0:
+                return None
+            # CSD shadow margins sit around the window widget inside the
+            # GDK surface (14 px per side on the current Windows theme).
+            margin_x = max(0.0, (surface_w - window_w) / 2.0)
+            margin_y = max(0.0, (surface_h - window_h) / 2.0)
+            return margin_x + ax, margin_y + ay, aw, ah
+        except (AttributeError, TypeError, ValueError):
+            return None
 
     def refresh(self) -> None:
         if not _IS_WINDOWS:
@@ -135,10 +207,16 @@ class Win32WindowTracker:
                 and _user32.ClientToScreen(hwnd, ctypes.byref(origin))):
             return
         scale = _dpi_for_window(hwnd)
-        width = max(0, rect.right - rect.left)
-        height = max(0, rect.bottom - rect.top)
-        self.rect = (origin.x / scale, origin.y / scale,
-                     width / scale, height / scale)
+        origin_x = origin.x / scale
+        origin_y = origin.y / scale
+        content = self._widget_rect()
+        if content is not None:
+            dx, dy, width, height = content
+            self.rect = (origin_x + dx, origin_y + dy, width, height)
+            return
+        width = max(0, rect.right - rect.left) / scale
+        height = max(0, rect.bottom - rect.top) / scale
+        self.rect = (origin_x, origin_y, width, height)
 
 # --------------------------------------------------------------------------- #
 #  GTK runtime discovery for native cmd / PowerShell
