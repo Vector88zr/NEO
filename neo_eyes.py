@@ -21,7 +21,18 @@ def main() -> int:
     from neo.bootstrap import preload
 
     preload(sys.argv, __file__)
-    from neo.cli import main as run
+    try:
+        from neo.cli import main as run
+    except (ImportError, OSError, ValueError) as error:
+        if not sys.platform.startswith("win"):
+            raise
+        print("neo-eyes: could not load GTK 4 / PyGObject with this Python.",
+              file=sys.stderr)
+        print(f"  Python: {sys.executable}", file=sys.stderr)
+        print(f"  Error:  {error}", file=sys.stderr)
+        print("  Run install_windows.cmd once, then start with neo_eyes.cmd "
+              "(prefix with .\\ in PowerShell).", file=sys.stderr)
+        return 1
 
     return run(sys.argv[1:])
 

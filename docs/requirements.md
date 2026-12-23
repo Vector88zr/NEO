@@ -4,7 +4,7 @@
 **Baseline:** v0.1.0 (a single 1352-line `neo_eyes.py`); the program is now
 the `neo/` package with `neo_eyes.py` as its entry point (see README)
 **Owner:** @Vector88zr
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 
 This document defines what neo-eyes must do before a release. It is the input
 for implementation, so every requirement is written to be verifiable: either
@@ -286,7 +286,8 @@ curious tilt), D5 (`single`/`grid` compositions), D7 (blush and lashes) and
 F3 (AUR packaging). A7, E4, F1, F2, F4 and V11 have landed; D4's idle-drift
 easing note is superseded by the R5 glance saccades, V12 (theme redesign and
 Iranian-deity palettes) landed after the `v0.3.0` tag, and the Windows port
-(W1–W8) landed on 2026-12-22.
+(W1–W8) landed on 2026-12-22; the native cmd/PowerShell setup (W9) landed
+on 2026-12-23.
 
 ## 10. Milestones
 
@@ -298,6 +299,7 @@ Iranian-deity palettes) landed after the `v0.3.0` tag, and the Windows port
 | M4 — the look | V1–V9, contact sheet, measured cost | The eyes read as spheres with real lids at every size; `--selfcheck` holds the invariants ✓ |
 | M5 — polish and ship | A7, A9, E4, F1, F2, F4, V11, docs and README | Tag `v0.3.0`; autostart documented ✓ |
 | Platform — Windows port | W1–W8: window fallback, Win32 pointer/window tracking with DPI, TCP control, Startup launcher, platform paths | Offscreen selfcheck covers both control endpoints and Windows startup; Linux/Wayland behaviour unchanged ✓ (2026-12-22) |
+| Platform — native Windows setup | W9: cmd/PowerShell installer and launcher without MSYS2, gvsbuild GTK runtime, matching Python/.venv | Installer script and runtime discovery covered by selfcheck; real Windows run still manual |
 | Later | A8, C5–C6, D5, D7, F3 | — |
 
 ## 11. How to verify
@@ -460,6 +462,7 @@ same single-instance app, `ctl` protocol and settings panel.
 | W6 | P0 | Linux/Wayland behaviour is unchanged: gtk4-layer-shell, Hyprland pointer/window IPC, Omarchy theme following and hooks, `AF_UNIX` control and lock/DPMS pausing remain the defaults. On Windows the Hyprland lock/DPMS watcher is skipped and Omarchy theme lookup falls back to the default palette without warnings unless `theme = "omarchy"` was explicitly chosen. |
 | W7 | P0 | The panel starts the eyes detached on Windows with `DETACHED_PROCESS` and `pythonw.exe` when available; its preview uses the same platform window tracker. |
 | W8 | P1 | `--selfcheck` and the docs cover the platform layer without needing a Windows session: mode fallback, config template default, `pythonw.exe` selection, Startup formatting/install/remove, and both Unix-socket and loopback-TCP control endpoints in temporary directories. |
+| W9 | P0 | Native Windows setup and launch from cmd.exe/PowerShell without an MSYS2 shell: `install_windows.cmd` (PowerShell bootstrap) fetches the gvsbuild GTK 4 runtime into `%LOCALAPPDATA%\neo-eyes\gtk4`, installs a matching per-user 64-bit CPython if needed, creates a checkout `.venv` with the bundled PyGObject/pycairo wheels, and runs `--selfcheck`; `neo_eyes.cmd` launches through that environment; `neo/windows.py` discovers the runtime DLL, typelib, schema and pixbuf-loader paths before Gtk is imported (including the per-user default folder, `NEO_EYES_GTK_ROOT`, and MSYS2/conda prefixes), and `--selfcheck` covers the discovery. |
 
 Known Windows limitation: session-lock and DPMS pausing are Hyprland-only
 (F2); Windows keeps rendering while the session is rendered. `overlay` and

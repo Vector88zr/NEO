@@ -79,8 +79,8 @@ and a normal resizable window on Windows.
   socket), GTK 4, PyGObject, pycairo, gtk4-layer-shell
 - **Windows 10/11**: GTK 4, PyGObject, pycairo — gtk4-layer-shell is not
   needed; the Win32 pointer/window helpers use the standard library's
-  `ctypes` (GTK 4 is available through MSYS2, gvsbuild or an existing GTK
-  runtime)
+  `ctypes`. A one-command native installer provisions the GTK 4 runtime and
+  Python without MSYS2 and without administrator rights.
 - Python 3.11+
 
 On Arch:
@@ -89,12 +89,31 @@ On Arch:
 sudo pacman -S python-gobject python-cairo gtk4 gtk4-layer-shell
 ```
 
-On Windows, with MSYS2 as an example:
+On Windows open **cmd.exe** or **PowerShell** in the checkout and run the
+native installer — no MSYS2 shell and no administrator rights:
 
-```sh
-pacman -S mingw-w64-x86_64-python-gobject mingw-w64-x86_64-python-cairo \
-          mingw-w64-x86_64-gtk4
+```bat
+install_windows.cmd          :: cmd.exe
+.\install_windows.cmd       :: PowerShell
 ```
+
+In PowerShell, prefix commands in the checkout with `.\` (for example
+`.\neo_eyes.cmd`).
+
+The first run downloads the gvsbuild GTK 4 runtime into
+`%LOCALAPPDATA%\neo-eyes\gtk4` and, if no installed 64-bit CPython matches
+the PyGObject wheel it ships, installs the matching python.org Python for
+the current user under `%LOCALAPPDATA%\neo-eyes\python-<tag>`. It then
+creates `.venv` in the checkout, installs PyGObject and pycairo from the
+runtime's wheels, and runs `--selfcheck` once to prove Gtk imports.
+
+Advanced options live on the PowerShell script:
+`powershell -ExecutionPolicy Bypass -File tools\install_windows.ps1`
+accepts `-Reinstall`, `-GtkVersion latest`, `-GtkArchive <zip>` and
+`-Python <path>`. An existing MSYS2 UCRT64 setup
+still works too: run `C:\msys64\ucrt64\bin\python.exe neo_eyes.py` from
+cmd/PowerShell and the UCRT64 DLL/typelib folders are discovered
+automatically.
 
 ## Run
 
@@ -102,7 +121,18 @@ pacman -S mingw-w64-x86_64-python-gobject mingw-w64-x86_64-python-cairo \
 python3 neo_eyes.py
 ```
 
-On Windows use `python neo_eyes.py` (or `py neo_eyes.py`). Stop it with
+On Windows, after `install_windows.cmd`, start and control it from cmd or
+PowerShell with the native launcher (it uses the checkout's `.venv` and finds
+the GTK runtime automatically):
+
+```bat
+neo_eyes.cmd
+neo_eyes.cmd ctl status
+neo_eyes.cmd --selfcheck
+```
+
+You can also run `python neo_eyes.py` (or `py neo_eyes.py`) directly when
+your Python environment already has GTK 4 and PyGObject. Stop it with
 `Ctrl+C`, `neo_eyes.py ctl quit`, or `pkill -f neo_eyes.py` on Linux.
 
 The first run writes a commented config to `~/.config/neo-eyes/config.toml`
@@ -136,12 +166,13 @@ single-instance, a login that runs both hooks is harmless. Changes apply at
 the next login — start it now with `python3 neo_eyes.py` or the panel's
 **Start eyes** button.
 
-On Windows the same command manages a Startup-folder launcher:
+On Windows the same command manages a Startup-folder launcher (use
+`neo_eyes.cmd autostart ...` after the native install):
 
-```sh
-python neo_eyes.py autostart install startup
-python neo_eyes.py autostart status
-python neo_eyes.py autostart remove
+```bat
+neo_eyes.cmd autostart install startup
+neo_eyes.cmd autostart status
+neo_eyes.cmd autostart remove
 ```
 
 It writes a marked `neo-eyes.cmd` into
@@ -278,6 +309,7 @@ python3 neo_eyes.py --list-themes
 python3 neo_eyes.py --version         # print the release version
 python3 neo_eyes.py panel              # GTK 4 settings panel with live preview
 python3 neo_eyes.py autostart install  # Linux hooks (Windows: startup target)
+neo_eyes.cmd autostart install startup # native Windows Startup folder entry
 python3 neo_eyes.py --selfcheck     # geometry and config invariants, no window
 python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 ```
@@ -288,7 +320,7 @@ python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 
 ```
 neo/
-  bootstrap.py    preload gtk4-layer-shell before Gtk (Linux link order)
+  bootstrap.py    preload gtk4-layer-shell (Linux) or GTK runtime paths (Windows)
   cli.py          argument parsing and startup
   app.py          the window, the layer surface, the idle loop and the socket
   config.py       settings, the TOML file, live updates and overrides
@@ -302,14 +334,18 @@ neo/
   autostart.py    Omarchy/Hyprland hooks and the Windows Startup launcher
   monitors.py     output matching and pointer-to-monitor lookup
   platform.py     platform facts: default mode, paths, launcher, capabilities
-  windows.py      Win32 pointer, window rectangle and DPI helpers (ctypes)
+  windows.py      Win32 pointer/window/DPI and native GTK runtime discovery
   power.py        the lock / DPMS pause watcher (F2, Linux/Hyprland)
   selfcheck.py    the offscreen invariants (`--selfcheck`)
   hyprland.py     Hyprland pointer/window and platform backend selection
   expression.py   the lid pose shared by blink, doze and squint
   paths.py, colour.py, draw.py, util.py, gtk.py
 
+install_windows.cmd  native Windows bootstrap entry point (calls the PS1)
+neo_eyes.cmd         native cmd/PowerShell launcher for the checkout's .venv
+
 tools/
+  install_windows.ps1  GTK 4 runtime + Python/.venv setup for native Windows
   perf.py         CPU, frames, PSS, startup, the app's own timers (Linux)
   frame_floor.py  what a bare GTK layer surface costs per frame (Linux/Wayland)
   contact_sheet.py  the 1:1 sheets in docs/screenshots/ (cross-platform)
@@ -355,9 +391,15 @@ measurements in [docs/performance.md](docs/performance.md).
   and a note in `ctl status`. On Windows the pointer comes from Win32
   `GetCursorPos`, the window rectangle from `GetClientRect`/`ClientToScreen`
   (scaled by monitor DPI), and the control server uses a loopback TCP port
-  published in the runtime folder. Linux/Wayland keeps the layer-shell,
-  Hyprland IPC and Omarchy paths unchanged, and its lock/DPMS pause watcher
-  is skipped on Windows.
+  published in the runtime folder. Before Gtk is imported, `neo/bootstrap.py`
+  and `neo/windows.py` put the discovered GTK runtime (`NEO_EYES_GTK_ROOT`,
+  `%LOCALAPPDATA%\neo-eyes\gtk4`, or the active Python's own MSYS2/conda
+  folders) on the DLL search path with the GI, schema and pixbuf loader
+  variables, so `neo_eyes.cmd`, the Startup entry and a plain
+  `.venv\Scripts\python.exe neo_eyes.py` work from cmd/PowerShell without
+  activating MSYS2. Linux/Wayland keeps the layer-shell, Hyprland IPC and
+  Omarchy paths unchanged, and its lock/DPMS pause watcher is skipped on
+  Windows.
 - **Multi-monitor**: outputs are matched by connector rather than object
   identity, and a global pointer point is matched against each monitor's
   logical `GdkMonitor` geometry. In auto overlay and fullscreen the pair
@@ -442,6 +484,8 @@ wakes — is included in this release.
 - [x] Windows port: window-first GTK 4 build, Win32 pointer/window tracking
       with DPI scaling, TCP control channel, Startup-folder autostart,
       Windows paths and docs
+- [x] native Windows setup: `install_windows.cmd` / `neo_eyes.cmd` with no
+      MSYS2 shell, automatic GTK runtime and matching Python/.venv setup
 - [ ] packaging (AUR)
 
 ## License

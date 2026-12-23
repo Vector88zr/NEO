@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import math
+import os
 import sys
 import tempfile
 import time
@@ -892,7 +893,8 @@ def selfcheck(stream=sys.stdout) -> int:
           and platform_module.effective_mode("window", True) == "window",
           "platform: layer-shell fallback does not map to window mode")
 
-    from .windows import Win32Cursor, Win32WindowTracker
+    from .windows import (Win32Cursor, Win32WindowTracker,
+                          default_runtime_root, runtime_dirs)
     win_cursor = Win32Cursor()
     win_tracker = Win32WindowTracker("neo-eyes")
     win_tracker.refresh()
@@ -910,6 +912,40 @@ def selfcheck(stream=sys.stdout) -> int:
               and type(made_tracker).__name__ == "WindowTracker",
               "platform: POSIX did not select the Hyprland desktop helpers")
     made_tracker.refresh()
+
+    # Native cmd/PowerShell runtime discovery: gvsbuild/MSYS2 layouts and the
+    # per-user default folder installed by install_windows.cmd.
+    with tempfile.TemporaryDirectory(prefix="neo-eyes-gtk-") as tmp:
+        gtk_root = Path(tmp) / "gtk4"
+        (gtk_root / "bin").mkdir(parents=True)
+        (gtk_root / "lib" / "girepository-1.0").mkdir(parents=True)
+        (gtk_root / "share" / "glib-2.0" / "schemas").mkdir(parents=True)
+        dlls, typelibs = runtime_dirs(
+            Path(tmp) / "python", extras=[gtk_root])
+        check((gtk_root / "bin").resolve() in dlls
+              and (gtk_root / "lib" / "girepository-1.0").resolve()
+              in typelibs,
+              "windows: gvsbuild GTK runtime folders were not discovered")
+        msys_root = Path(tmp) / "ucrt64"
+        (msys_root / "bin").mkdir(parents=True)
+        (msys_root / "lib" / "girepository-1.0").mkdir(parents=True)
+        dlls, typelibs = runtime_dirs(Path(tmp) / "python",
+                                      override=msys_root)
+        check((msys_root / "bin").resolve() in dlls
+              and (msys_root / "lib" / "girepository-1.0").resolve()
+              in typelibs,
+              "windows: MSYS2/override GTK runtime folders were not discovered")
+        original_local = os.environ.get("LOCALAPPDATA")
+        try:
+            os.environ["LOCALAPPDATA"] = str(Path(tmp) / "Local")
+            check(default_runtime_root()
+                  == Path(tmp) / "Local" / "neo-eyes" / "gtk4",
+                  "windows: default GTK runtime root is wrong")
+        finally:
+            if original_local is None:
+                os.environ.pop("LOCALAPPDATA", None)
+            else:
+                os.environ["LOCALAPPDATA"] = original_local
 
     check(bool(platform_module.windowed_python()),
           "platform: no interpreter for background launches")

@@ -1,16 +1,20 @@
-"""Native Windows helpers for the pointer, window rectangle and DPI.
+"""Native Windows helpers: GTK runtime discovery, pointer, window and DPI.
 
-The renderer stays pure GTK 4 + cairo.  Only this module talks to Win32,
-through ctypes from the standard library, so Windows needs no extra Python
-packages beyond GTK 4 and cairo.  It replaces Hyprland's IPC socket with two
-cheap user32 calls (GetCursorPos and the window's client rectangle) and keeps
-coordinates in GTK's logical pixels by applying the window/monitor DPI.
+The renderer stays pure GTK 4 + cairo.  This module talks to Win32 through
+ctypes from the standard library, so Windows needs no extra Python packages
+beyond GTK 4 and cairo.  Before anything imports Gtk, ``configure_runtime``
+adds the GTK DLL and typelib folders of the active Python environment
+(conda/pixi, MSYS2 UCRT64, or ``NEO_EYES_GTK_ROOT``) to the DLL search path
+and the GI environment variables, so a plain ``python neo_eyes.py`` or
+``neo_eyes.cmd`` works from native cmd/PowerShell without activating MSYS2.
 """
 
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
+from pathlib import Path
 
 _IS_WINDOWS = sys.platform.startswith("win")
 
@@ -135,3 +139,140 @@ class Win32WindowTracker:
         height = max(0, rect.bottom - rect.top)
         self.rect = (origin.x / scale, origin.y / scale,
                      width / scale, height / scale)
+
+# --------------------------------------------------------------------------- #
+#  GTK runtime discovery for native cmd / PowerShell
+# --------------------------------------------------------------------------- #
+
+_DLL_ROOTS = (("bin",), ("Library", "bin"))
+_TYPELIB_ROOTS = (
+    ("lib", "girepository-1.0"),
+    ("lib64", "girepository-1.0"),
+    ("Library", "lib", "girepository-1.0"),
+    ("share", "girepository-1.0"),
+)
+_DLL_DIR_HANDLES: list = []
+_ADDED_DLL_DIRS: set[str] = set()
+
+
+def _dedupe_existing(paths: list[Path]) -> list[Path]:
+    seen: set[str] = set()
+    result: list[Path] = []
+    for path in paths:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path
+        key = str(resolved).lower() if _IS_WINDOWS else str(resolved)
+        if key in seen or not resolved.is_dir():
+            continue
+        seen.add(key)
+        result.append(resolved)
+    return result
+
+
+def default_runtime_root() -> Path:
+    """The GTK runtime installed by ``install_windows.cmd``.
+
+    It lives beside the per-user runtime state, outside the checkout, so the
+    launcher, the Startup entry and a plain ``.venv\\Scripts\\python.exe`` run
+    all find it without ``NEO_EYES_GTK_ROOT`` being set.
+    """
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        base = Path(local)
+    else:
+        base = Path.home() / "AppData" / "Local"
+    return base / "neo-eyes" / "gtk4"
+
+
+def runtime_dirs(prefix: Path, override: Path | None = None,
+                 executable: Path | None = None,
+                 extras: list[Path] | None = None) -> tuple[list[Path], list[Path]]:
+    """Find GTK DLL and typelib directories for a Python environment.
+
+    ``prefix`` is usually ``sys.prefix``: an MSYS2 UCRT64 root, a conda/pixi
+    environment (``Library/bin`` + ``Library/lib/girepository-1.0``), or a
+    normal Python install.  ``override`` is ``NEO_EYES_GTK_ROOT`` for a
+    separately installed GTK runtime and ``extras`` lists fallback roots such
+    as the gvsbuild runtime installed in ``%LOCALAPPDATA%``.  Only existing
+    directories are returned, so callers never put junk on PATH.
+    """
+    roots: list[Path] = []
+    if override is not None:
+        roots.append(Path(override))
+    for extra in extras or ():
+        roots.append(Path(extra))
+    roots.append(Path(prefix))
+    dll_candidates: list[Path] = []
+    typelib_candidates: list[Path] = []
+    if executable is not None:
+        dll_candidates.append(Path(executable).parent)
+    for root in roots:
+        for parts in _DLL_ROOTS:
+            dll_candidates.append(root.joinpath(*parts))
+        for parts in _TYPELIB_ROOTS:
+            typelib_candidates.append(root.joinpath(*parts))
+    return (_dedupe_existing(dll_candidates),
+            _dedupe_existing(typelib_candidates))
+
+
+def _prepend_env(name: str, directories: list[Path]) -> None:
+    if not directories:
+        return
+    current = [part for part in os.environ.get(name, "").split(os.pathsep)
+               if part]
+    existing = set(current)
+    fresh = [str(path) for path in directories if str(path) not in existing]
+    if fresh:
+        os.environ[name] = os.pathsep.join(fresh + current)
+
+
+def configure_runtime() -> None:
+    """Make GTK 4/PyGObject importable from a native Windows shell.
+
+    Called from ``neo.bootstrap.preload`` before Gtk is imported.  On other
+    platforms this is a no-op.  Setting ``NEO_EYES_GTK_ROOT`` points the
+    lookup at a GTK runtime installed outside the Python prefix (for example
+    ``C:\\gtk4``).
+    """
+    if not _IS_WINDOWS:
+        return
+    prefix = Path(sys.prefix)
+    override_text = os.environ.get("NEO_EYES_GTK_ROOT", "").strip()
+    override = Path(override_text).expanduser() if override_text else None
+    default = default_runtime_root()
+    extras = [default] if default != override else []
+    dll_dirs, typelib_dirs = runtime_dirs(
+        prefix, override=override, executable=Path(sys.executable),
+        extras=extras)
+
+    _prepend_env("PATH", dll_dirs)
+    for directory in dll_dirs:
+        key = str(directory).lower()
+        if key in _ADDED_DLL_DIRS:
+            continue
+        try:
+            handle = os.add_dll_directory(str(directory))
+        except (AttributeError, OSError):
+            continue
+        _DLL_DIR_HANDLES.append(handle)
+        _ADDED_DLL_DIRS.add(key)
+
+    # PyGObject 3.56+ looks up typelibs and dependent DLLs through these.
+    _prepend_env("GI_TYPELIB_PATH", typelib_dirs)
+    _prepend_env("PYGI_DLL_PATH", dll_dirs)
+
+    roots = ([override] if override is not None else []) + extras + [prefix]
+    for root in roots:
+        for schema in (root / "Library" / "share" / "glib-2.0" / "schemas",
+                       root / "share" / "glib-2.0" / "schemas"):
+            if schema.is_dir():
+                os.environ.setdefault("GSETTINGS_SCHEMA_DIR", str(schema))
+                break
+        for pattern in ("Library/lib/gdk-pixbuf-2.0/*/loaders.cache",
+                        "lib/gdk-pixbuf-2.0/*/loaders.cache"):
+            matches = sorted(root.glob(pattern))
+            if matches:
+                os.environ.setdefault("GDK_PIXBUF_MODULE_FILE", str(matches[0]))
+                break

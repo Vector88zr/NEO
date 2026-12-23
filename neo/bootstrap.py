@@ -1,12 +1,15 @@
-"""Link-order bootstrap for gtk4-layer-shell (before Gtk loads).
+"""Pre-Gtk startup: Linux layer-shell link order, Windows GTK runtime paths.
 
-gtk4-layer-shell must be linked before libwayland-client, or the layer-shell
-symbols resolve against the wrong client.  The supported trick is to re-exec
-the interpreter once with the library preloaded, so this module has to stay
-importable without Gtk and has to run before anything imports it.
+On Linux/Wayland, gtk4-layer-shell must be linked before libwayland-client,
+or the layer-shell symbols resolve against the wrong client.  The supported
+trick is to re-exec the interpreter once with the library preloaded, so this
+module has to stay importable without Gtk and has to run before anything
+imports it.
 
-This is a Linux/Wayland-only concern; on Windows and other platforms the
-preload step is a no-op.
+On Windows this module instead discovers the GTK 4 DLLs/typelibs of the active
+Python environment (conda/pixi, MSYS2 UCRT64 or ``NEO_EYES_GTK_ROOT``) before
+Gtk is imported, so native cmd/PowerShell and the ``neo_eyes.cmd`` launcher
+work without activating an MSYS2 shell.  Other platforms are a no-op.
 """
 
 from __future__ import annotations
@@ -47,7 +50,11 @@ def find_library() -> str | None:
 
 
 def preload(argv: list[str], entry: str) -> None:
-    """Re-exec ``entry`` with LD_PRELOAD so layer-shell wins the link order."""
+    """Prepare the platform before Gtk loads (preload on Linux, paths on Win)."""
+    if sys.platform.startswith("win"):
+        from .windows import configure_runtime
+        configure_runtime()
+        return
     if not sys.platform.startswith("linux"):
         return
     if os.environ.get("NEO_EYES_PRELOADED") == "1":
