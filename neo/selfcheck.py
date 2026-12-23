@@ -201,68 +201,72 @@ def selfcheck(stream=sys.stdout) -> int:
     check(preset_values(" CUTE ") == PRESETS["cute"],
           "preset names are not case-insensitive")
 
-    # F1: autostart installs both hooks, leaves other lines alone, is
-    # idempotent, and removes cleanly again -- entirely inside a temp home.
-    with tempfile.TemporaryDirectory(prefix="neo-eyes-autostart-") as tmp:
-        home = Path(tmp)
-        hypr = home / "hypr"
-        hypr.mkdir(parents=True)
-        lua = hypr / "autostart.lua"
-        original_lua = '-- Extra autostart processes.\no.launch_on_start("other")\n'
-        lua.write_text(original_lua, encoding="utf-8")
-        conf = hypr / "hyprland.conf"
-        original_conf = "monitor = , preferred, auto, 1\n"
-        conf.write_text(original_conf, encoding="utf-8")
-        conf.unlink()
-        hook = (home / "omarchy" / "hooks" / "post-boot.d" / "neo-eyes")
-        original_home = autostart._config_home
-        autostart._config_home = lambda: home
-        quiet = contextlib.redirect_stdout(io.StringIO())
-        try:
-            with quiet:
-                check(autostart.run_autostart(["install"]) == 0,
-                      "F1: autostart install failed")
-            hook_text = hook.read_text(encoding="utf-8")
-            lua_text = lua.read_text(encoding="utf-8")
-            check(autostart.HOOK_MARKER in hook_text
-                  and "neo_eyes.py" in hook_text,
-                  "F1: the Omarchy hook was not written")
-            check(bool(hook.stat().st_mode & 0o111),
-                  "F1: the Omarchy hook is not executable")
-            check(autostart.HYPR_MARKER in lua_text
-                  and 'o.launch_on_start(' in lua_text
-                  and 'o.launch_on_start("other")' in lua_text,
-                  "F1: the Hyprland line broke the existing Lua config")
-            with quiet:
-                check(autostart.run_autostart(["install"]) == 0,
-                      "F1: second autostart install failed")
-            check(lua.read_text(encoding="utf-8") == lua_text,
-                  "F1: autostart install is not idempotent")
-            with quiet:
-                check(autostart.run_autostart(["remove"]) == 0,
-                      "F1: autostart remove failed")
-            check(not hook.exists(), "F1: autostart remove left the hook behind")
-            check(lua.read_text(encoding="utf-8") == original_lua,
-                  "F1: autostart remove did not restore the Lua config")
-
-            # Classic hyprland.conf gets an exec-once line instead.
-            lua.unlink()
+    # F1: on Linux autostart installs both hooks, leaves other lines
+    # alone, is idempotent, and removes cleanly again -- entirely inside
+    # a temp home. Windows has its own Startup-folder checks below.
+    if platform_module.IS_LINUX and not autostart.IS_WINDOWS:
+        # F1: autostart installs both hooks, leaves other lines alone, is
+        # idempotent, and removes cleanly again -- entirely inside a temp home.
+        with tempfile.TemporaryDirectory(prefix="neo-eyes-autostart-") as tmp:
+            home = Path(tmp)
+            hypr = home / "hypr"
+            hypr.mkdir(parents=True)
+            lua = hypr / "autostart.lua"
+            original_lua = '-- Extra autostart processes.\no.launch_on_start("other")\n'
+            lua.write_text(original_lua, encoding="utf-8")
+            conf = hypr / "hyprland.conf"
+            original_conf = "monitor = , preferred, auto, 1\n"
             conf.write_text(original_conf, encoding="utf-8")
-            with quiet:
-                check(autostart.run_autostart(["install", "hyprland"]) == 0,
-                      "F1: classic Hyprland install failed")
-            conf_text = conf.read_text(encoding="utf-8")
-            check(autostart.HYPR_CONF_MARKER in conf_text
-                  and "exec-once = " in conf_text
-                  and original_conf in conf_text
-                  and autostart.HYPR_MARKER not in conf_text,
-                  "F1: no classic exec-once block was written to hyprland.conf")
-            with quiet:
-                autostart.run_autostart(["remove", "hyprland"])
-            check(conf.read_text(encoding="utf-8") == original_conf,
-                  "F1: classic autostart remove did not restore the file")
-        finally:
-            autostart._config_home = original_home
+            conf.unlink()
+            hook = (home / "omarchy" / "hooks" / "post-boot.d" / "neo-eyes")
+            original_home = autostart._config_home
+            autostart._config_home = lambda: home
+            quiet = contextlib.redirect_stdout(io.StringIO())
+            try:
+                with quiet:
+                    check(autostart.run_autostart(["install"]) == 0,
+                          "F1: autostart install failed")
+                hook_text = hook.read_text(encoding="utf-8")
+                lua_text = lua.read_text(encoding="utf-8")
+                check(autostart.HOOK_MARKER in hook_text
+                      and "neo_eyes.py" in hook_text,
+                      "F1: the Omarchy hook was not written")
+                check(bool(hook.stat().st_mode & 0o111),
+                      "F1: the Omarchy hook is not executable")
+                check(autostart.HYPR_MARKER in lua_text
+                      and 'o.launch_on_start(' in lua_text
+                      and 'o.launch_on_start("other")' in lua_text,
+                      "F1: the Hyprland line broke the existing Lua config")
+                with quiet:
+                    check(autostart.run_autostart(["install"]) == 0,
+                          "F1: second autostart install failed")
+                check(lua.read_text(encoding="utf-8") == lua_text,
+                      "F1: autostart install is not idempotent")
+                with quiet:
+                    check(autostart.run_autostart(["remove"]) == 0,
+                          "F1: autostart remove failed")
+                check(not hook.exists(), "F1: autostart remove left the hook behind")
+                check(lua.read_text(encoding="utf-8") == original_lua,
+                      "F1: autostart remove did not restore the Lua config")
+
+                # Classic hyprland.conf gets an exec-once line instead.
+                lua.unlink()
+                conf.write_text(original_conf, encoding="utf-8")
+                with quiet:
+                    check(autostart.run_autostart(["install", "hyprland"]) == 0,
+                          "F1: classic Hyprland install failed")
+                conf_text = conf.read_text(encoding="utf-8")
+                check(autostart.HYPR_CONF_MARKER in conf_text
+                      and "exec-once = " in conf_text
+                      and original_conf in conf_text
+                      and autostart.HYPR_MARKER not in conf_text,
+                      "F1: no classic exec-once block was written to hyprland.conf")
+                with quiet:
+                    autostart.run_autostart(["remove", "hyprland"])
+                check(conf.read_text(encoding="utf-8") == original_conf,
+                      "F1: classic autostart remove did not restore the file")
+            finally:
+                autostart._config_home = original_home
 
     # Multi-monitor: outputs compare by connector, a global point is matched
     # against logical monitor geometries, a pinned monitor wins over the

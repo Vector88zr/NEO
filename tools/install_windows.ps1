@@ -204,7 +204,7 @@ function Find-CompatiblePython {
     $major = [int]($Tag.Substring(0, 1))
     $minor = $Tag.Substring(1)
     $version = "$major.$minor"
-    $localPython = Join-Path $InstallRoot ("python-" + $Tag) "python.exe"
+    $localPython = Join-Path $InstallRoot "python-$Tag\python.exe"
     $candidates = @(
         @{ Exe = "py"; Prefix = @("-$version") },
         @{ Exe = "py"; Prefix = @("-3") },
@@ -255,7 +255,7 @@ function Install-CompatiblePython {
         }
     }
 
-    $pythonDir = Join-Path $InstallRoot ("python-" + $Tag)
+    $pythonDir = Join-Path $InstallRoot "python-$Tag"
     $pythonExe = Join-Path $pythonDir "python.exe"
     if (Test-Path -LiteralPath $pythonExe) {
         $found = Test-PythonMatch -Exe $pythonExe -Tag $Tag
