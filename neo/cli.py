@@ -12,8 +12,25 @@ from .config import (BACKDROPS, CONFIG_TEMPLATE, MODES, POSITIONS, _coerce,
                      apply_overrides, load_config)
 from .palette import BUILTIN_THEMES, THEME_NAMES, _omarchy_colors
 from .paths import CONFIG_PATH
-from .platform import platform_name
+from .platform import IS_WINDOWS, platform_name
 from .util import log
+
+
+def _qt_available() -> bool:
+    try:
+        import importlib.util
+        return importlib.util.find_spec("PySide6") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _select_backend(requested: str) -> str:
+    """Pick the window backend: Qt on Windows when available, GTK otherwise."""
+    if requested in ("qt", "gtk"):
+        return requested
+    if IS_WINDOWS and _qt_available():
+        return "qt"
+    return "gtk"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -50,6 +67,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fps", type=int, help="pointer sampling rate (10-240)")
     parser.add_argument("--opacity", type=float)
     parser.add_argument("--monitor", help="monitor connector name")
+    parser.add_argument("--backend", choices=("auto", "qt", "gtk"),
+                        default="auto",
+                        help="window backend (Windows default: qt when "
+                             "PySide6 is installed, else gtk)")
     parser.add_argument("--blink", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--wander", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--shadow", action=argparse.BooleanOptionalAction, default=None)
@@ -77,7 +98,10 @@ def main(argv: list[str]) -> int:
         from .control import run_ctl
         return run_ctl(argv[1:])
     if argv and argv[0] == "panel":
-        from .panel import run_panel
+        if IS_WINDOWS and _qt_available():
+            from .qt_panel import run_panel
+        else:
+            from .panel import run_panel
         return run_panel(argv[1:])
     if argv and argv[0] == "autostart":
         from .autostart import run_autostart
@@ -133,9 +157,22 @@ def main(argv: list[str]) -> int:
             parser.error(str(error))
 
     config = apply_overrides(load_config(arguments.config), overrides)
-    # GTK is only needed when the eyes, panel or an offscreen pixel check
-    # actually starts, not for ctl/version/--list-themes/autostart commands.
-    from .app import App
-    app = App(config, arguments.config, overrides,
-              demo=arguments.demo, duration=arguments.duration)
+    # A window backend is only needed when the eyes actually start, not for
+    # ctl/version/--list-themes/autostart commands.
+    backend = _select_backend(arguments.backend)
+    if backend == "qt":
+        try:
+            from .qt_app import QtApp
+        except (ImportError, OSError) as error:
+            if arguments.backend != "auto" or not IS_WINDOWS:
+                raise
+            log(f"Qt backend unavailable ({error}); falling back to GTK")
+            backend = "gtk"
+    if backend == "qt":
+        app = QtApp(config, arguments.config, overrides,
+                    demo=arguments.demo, duration=arguments.duration)
+    else:
+        from .app import App
+        app = App(config, arguments.config, overrides,
+                  demo=arguments.demo, duration=arguments.duration)
     return app.run()

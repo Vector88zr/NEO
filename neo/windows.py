@@ -1,12 +1,13 @@
-"""Native Windows helpers: GTK runtime discovery, pointer, window and DPI.
+"""Native Windows helpers: runtime discovery, pointer, window and DPI.
 
-The renderer stays pure GTK 4 + cairo.  This module talks to Win32 through
-ctypes from the standard library, so Windows needs no extra Python packages
-beyond GTK 4 and cairo.  Before anything imports Gtk, ``configure_runtime``
-adds the GTK DLL and typelib folders of the active Python environment
-(conda/pixi, MSYS2 UCRT64, or ``NEO_EYES_GTK_ROOT``) to the DLL search path
-and the GI environment variables, so a plain ``python neo_eyes.py`` or
-``neo_eyes.cmd`` works from native cmd/PowerShell without activating MSYS2.
+The Windows backend is Qt (PySide6) with the same cairo renderer used on
+Linux; GTK 4 remains a fallback.  cairo needs only nine small DLLs, which the
+installer extracts to ``%LOCALAPPDATA%\\neo-eyes\\cairo``.  Before anything
+imports cairo or Gtk, ``configure_runtime`` puts that minimal cairo folder on
+the DLL search path and, when a GTK runtime is present (the fallback, or a
+conda/pixi/MSYS2 Python), adds its DLL/typelib folders and GI environment
+variables too.  A plain ``python neo_eyes.py`` or ``neo_eyes.cmd`` therefore
+works from native cmd/PowerShell without activating MSYS2.
 """
 
 from __future__ import annotations
@@ -249,19 +250,26 @@ def _dedupe_existing(paths: list[Path]) -> list[Path]:
     return result
 
 
+def _local_app_data() -> Path:
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        return Path(local)
+    return Path.home() / "AppData" / "Local"
+
+
 def default_runtime_root() -> Path:
-    """The GTK runtime installed by ``install_windows.cmd``.
+    """The optional GTK runtime for the Windows fallback backend.
 
     It lives beside the per-user runtime state, outside the checkout, so the
     launcher, the Startup entry and a plain ``.venv\\Scripts\\python.exe`` run
     all find it without ``NEO_EYES_GTK_ROOT`` being set.
     """
-    local = os.environ.get("LOCALAPPDATA")
-    if local:
-        base = Path(local)
-    else:
-        base = Path.home() / "AppData" / "Local"
-    return base / "neo-eyes" / "gtk4"
+    return _local_app_data() / "neo-eyes" / "gtk4"
+
+
+def default_cairo_root() -> Path:
+    """The minimal cairo runtime (bin/ DLLs + wheel) for the Qt backend."""
+    return _local_app_data() / "neo-eyes" / "cairo"
 
 
 def runtime_dirs(prefix: Path, override: Path | None = None,
@@ -306,27 +314,9 @@ def _prepend_env(name: str, directories: list[Path]) -> None:
         os.environ[name] = os.pathsep.join(fresh + current)
 
 
-def configure_runtime() -> None:
-    """Make GTK 4/PyGObject importable from a native Windows shell.
-
-    Called from ``neo.bootstrap.preload`` before Gtk is imported.  On other
-    platforms this is a no-op.  Setting ``NEO_EYES_GTK_ROOT`` points the
-    lookup at a GTK runtime installed outside the Python prefix (for example
-    ``C:\\gtk4``).
-    """
-    if not _IS_WINDOWS:
-        return
-    prefix = Path(sys.prefix)
-    override_text = os.environ.get("NEO_EYES_GTK_ROOT", "").strip()
-    override = Path(override_text).expanduser() if override_text else None
-    default = default_runtime_root()
-    extras = [default] if default != override else []
-    dll_dirs, typelib_dirs = runtime_dirs(
-        prefix, override=override, executable=Path(sys.executable),
-        extras=extras)
-
-    _prepend_env("PATH", dll_dirs)
-    for directory in dll_dirs:
+def _activate_dll_dirs(directories: list[Path]) -> None:
+    _prepend_env("PATH", directories)
+    for directory in directories:
         key = str(directory).lower()
         if key in _ADDED_DLL_DIRS:
             continue
@@ -336,6 +326,39 @@ def configure_runtime() -> None:
             continue
         _DLL_DIR_HANDLES.append(handle)
         _ADDED_DLL_DIRS.add(key)
+
+
+def configure_runtime() -> None:
+    """Make cairo (and, if present, GTK 4/PyGObject) importable on Windows.
+
+    Called from ``neo.bootstrap.preload`` before cairo or Gtk is imported.
+    On other platforms this is a no-op.  The minimal cairo runtime lives in
+    ``%LOCALAPPDATA%\\neo-eyes\\cairo`` (override: ``NEO_EYES_CAIRO_ROOT``);
+    setting ``NEO_EYES_GTK_ROOT`` points the optional GTK lookup at a runtime
+    installed outside the Python prefix (for example ``C:\\gtk4``) and stops
+    the default ``gtk4`` folder from being searched.
+    """
+    if not _IS_WINDOWS:
+        return
+
+    cairo_text = os.environ.get("NEO_EYES_CAIRO_ROOT", "").strip()
+    cairo_root = (Path(cairo_text).expanduser() if cairo_text
+                  else default_cairo_root())
+    cairo_dirs = _dedupe_existing([cairo_root / "bin"])
+    _activate_dll_dirs(cairo_dirs)
+
+    prefix = Path(sys.prefix)
+    override_text = os.environ.get("NEO_EYES_GTK_ROOT", "").strip()
+    override = Path(override_text).expanduser() if override_text else None
+    default = default_runtime_root()
+    extras = [] if override is not None else [default]
+    dll_dirs, typelib_dirs = runtime_dirs(
+        prefix, override=override, executable=Path(sys.executable),
+        extras=extras)
+    dll_dirs = [directory for directory in dll_dirs
+                if directory not in cairo_dirs]
+
+    _activate_dll_dirs(dll_dirs)
 
     # PyGObject 3.56+ looks up typelibs and dependent DLLs through these.
     _prepend_env("GI_TYPELIB_PATH", typelib_dirs)

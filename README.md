@@ -5,8 +5,9 @@
 </p>
 
 A tiny pair of eyes that follow your pointer on Wayland — an `xeyes` for the
-modern desktop. Python, GTK 4, one transparent layer-shell surface on Linux,
-and a normal resizable window on Windows.
+modern desktop. Python, one transparent layer-shell surface with GTK 4 on
+Linux, and a normal resizable Qt 6 window on Windows — both drawing the same
+cairo renderer.
 
 ## Features
 
@@ -27,12 +28,14 @@ and a normal resizable window on Windows.
   stage pure black
 - **Click-through overlay**: transparent, always on top, never in the way
   (Linux/Wayland layer shell)
-- **Windows support**: the same renderer and settings run as a normal GTK 4
-  window on Windows 10/11. The pointer comes from Win32 `GetCursorPos`, the
-  window rectangle from `GetClientRect`/`ClientToScreen` with per-monitor DPI
-  scaling, changes still go over `ctl`/the panel through a loopback control
-  channel, and autostart uses the Startup folder — all with the standard
-  library's `ctypes`, no new runtime dependency
+- **Windows support**: the same renderer and settings run as a normal Qt 6
+  (PySide6) window on Windows 10/11, with cairo painting straight into a
+  `QImage` buffer. The pointer comes from Win32 `GetCursorPos`, the window
+  rectangle from Qt's logical geometry (so mixed-DPI monitors line up),
+  changes still go over `ctl`/the panel through a loopback control channel,
+  and autostart uses the Startup folder — the Win32 helpers use the standard
+  library's `ctypes`. GTK 4 remains an optional fallback backend
+  (`--backend gtk`)
 - **Theme aware**: picks up the Omarchy accent colour and light/dark mode,
   mixing it deeper into the iris so a desktop theme switch reads clearly, and
   follows live when you switch themes
@@ -63,11 +66,11 @@ and a normal resizable window on Windows.
 - **Pauses when you are away** (Linux/Hyprland): stops its frame clock
   while the session is locked or the eye's output is off (DPMS), and resumes
   without a restart; `ctl status` shows `render paused (…)` while stopped
-- **A small settings panel**: `python3 neo_eyes.py panel` opens a GTK 4
-  window with a live preview of the real renderer — theme, accent, sclera,
-  outline, shape, placement and life toggles, with Refresh and Quit eyes
-  buttons. Changes apply live when the eyes are running and are saved to the
-  config either way
+- **A small settings panel**: `python3 neo_eyes.py panel` opens a settings
+  window (GTK 4 on Linux, Qt on Windows) with a live preview of the real
+  renderer — theme, accent, sclera, outline, shape, placement and life
+  toggles, with Refresh and Quit eyes buttons. Changes apply live when the
+  eyes are running and are saved to the config either way
 - **Lightweight**: cached eye surfaces, a frame clock that only runs while
   something moves, lids paced at 30 Hz, and a surface cut to the eyes
   themselves — measured ~2 % of a core at rest and a few ms per frame while
@@ -77,10 +80,12 @@ and a normal resizable window on Windows.
 
 - **Linux/Wayland**: Hyprland (pointer position comes from the Hyprland IPC
   socket), GTK 4, PyGObject, pycairo, gtk4-layer-shell
-- **Windows 10/11**: GTK 4, PyGObject, pycairo — gtk4-layer-shell is not
-  needed; the Win32 pointer/window helpers use the standard library's
-  `ctypes`. A one-command native installer provisions the GTK 4 runtime and
-  Python without MSYS2 and without administrator rights.
+- **Windows 10/11**: PySide6-Essentials (Qt 6) and pycairo with a minimal
+  cairo runtime (nine DLLs, about 6 MB) — no GTK, no PyGObject and no
+  gtk4-layer-shell needed; the Win32 pointer helpers use the standard
+  library's `ctypes`. A one-command native installer provisions it and
+  Python without MSYS2 and without administrator rights. GTK 4 with
+  PyGObject is only needed for the optional fallback backend.
 - Python 3.11+
 
 On Arch:
@@ -100,20 +105,23 @@ install_windows.cmd          :: cmd.exe
 In PowerShell, prefix commands in the checkout with `.\` (for example
 `.\neo_eyes.cmd`).
 
-The first run downloads the gvsbuild GTK 4 runtime into
-`%LOCALAPPDATA%\neo-eyes\gtk4` and, if no installed 64-bit CPython matches
-the PyGObject wheel it ships, installs the matching python.org Python for
-the current user under `%LOCALAPPDATA%\neo-eyes\python-<tag>`. It then
-creates `.venv` in the checkout, installs PyGObject and pycairo from the
-runtime's wheels, and runs `--selfcheck` once to prove Gtk imports.
+The first run downloads the gvsbuild archive into
+`%LOCALAPPDATA%\neo-eyes\downloads`, extracts only the nine cairo DLLs and
+the pycairo wheel to `%LOCALAPPDATA%\neo-eyes\cairo`, and — if no installed
+64-bit CPython matches that wheel — installs the matching python.org Python
+for the current user under `%LOCALAPPDATA%\neo-eyes\python-<tag>`. It then
+creates `.venv` in the checkout, installs pycairo and PySide6-Essentials,
+and runs `--selfcheck` plus a cairo/Qt import check.
 
 Advanced options live on the PowerShell script:
 `powershell -ExecutionPolicy Bypass -File tools\install_windows.ps1`
-accepts `-Reinstall`, `-GtkVersion latest`, `-GtkArchive <zip>` and
-`-Python <path>`. An existing MSYS2 UCRT64 setup
-still works too: run `C:\msys64\ucrt64\bin\python.exe neo_eyes.py` from
+accepts `-Reinstall`, `-GtkVersion latest` (the gvsbuild release tag),
+`-GtkArchive <zip>` and `-Python <path>`. An existing MSYS2 UCRT64 GTK 4
+setup still works for the fallback backend: run
+`C:\msys64\ucrt64\bin\python.exe neo_eyes.py --backend gtk` from
 cmd/PowerShell and the UCRT64 DLL/typelib folders are discovered
-automatically.
+automatically (and `neo_eyes.cmd` picks up an installed GTK runtime in
+`%LOCALAPPDATA%\neo-eyes\gtk4` for the fallback).
 
 ## Run
 
@@ -122,23 +130,27 @@ python3 neo_eyes.py
 ```
 
 On Windows, after `install_windows.cmd`, start and control it from cmd or
-PowerShell with the native launcher (it uses the checkout's `.venv` and finds
-the GTK runtime automatically):
+PowerShell with the native launcher (it uses the checkout's `.venv`; the
+cairo runtime in `%LOCALAPPDATA%\neo-eyes\cairo` is found automatically):
 
 ```bat
 neo_eyes.cmd
 neo_eyes.cmd ctl status
 neo_eyes.cmd --selfcheck
+neo_eyes.cmd --backend gtk          :: optional fallback if GTK 4 is present
 ```
 
 You can also run `python neo_eyes.py` (or `py neo_eyes.py`) directly when
-your Python environment already has GTK 4 and PyGObject. Stop it with
-`Ctrl+C`, `neo_eyes.py ctl quit`, or `pkill -f neo_eyes.py` on Linux.
+your Python environment already has Qt/cairo (or GTK 4). `--backend auto`
+(the default) chooses Qt when `PySide6` is importable and GTK otherwise;
+`--backend qt` or `--backend gtk` force one. Stop it with `Ctrl+C`,
+`neo_eyes.py ctl quit`, or `pkill -f neo_eyes.py` on Linux.
 
 The first run writes a commented config to `~/.config/neo-eyes/config.toml`
 on Linux, and to `%APPDATA%\neo-eyes\config.toml` on Windows. On Windows
 `mode` defaults to `"window"`; an `overlay` or `fullscreen` request logs a
 notice and runs in a normal window, because gtk4-layer-shell is Wayland-only.
+`F11` / `Super+F` toggles fullscreen in the window on both platforms.
 
 ## Autostart
 
@@ -273,7 +285,8 @@ named after Iranian yazatas: `mehr` (Mithra), `anahita` (waters), `tishtar`
 (rain and stars), `azar` (sacred fire), `bahram` (victory) and `sepandarmaz`
 (earth and devotion). `python3 neo_eyes.py --list-themes` prints every name.
 
-The same settings are in a small GTK 4 panel:
+The same settings are in a small panel (GTK 4 on Linux, Qt on Windows, a
+normal window on both):
 
 ```sh
 python3 neo_eyes.py panel
@@ -307,7 +320,7 @@ python3 neo_eyes.py --mode fullscreen --interactive   # monitors with eyes
 python3 neo_eyes.py --init-config      # write the default config and exit
 python3 neo_eyes.py --list-themes
 python3 neo_eyes.py --version         # print the release version
-python3 neo_eyes.py panel              # GTK 4 settings panel with live preview
+python3 neo_eyes.py panel              # settings panel with live preview (GTK 4 / Qt)
 python3 neo_eyes.py autostart install  # Linux hooks (Windows: startup target)
 neo_eyes.cmd autostart install startup # native Windows Startup folder entry
 python3 neo_eyes.py --selfcheck     # geometry and config invariants, no window
@@ -320,9 +333,11 @@ python3 neo_eyes.py --demo --duration 10   # virtual pointer, for screenshots
 
 ```
 neo/
-  bootstrap.py    preload gtk4-layer-shell (Linux) or GTK runtime paths (Windows)
-  cli.py          argument parsing and startup
-  app.py          the window, the layer surface, the idle loop and the socket
+  bootstrap.py    preload gtk4-layer-shell (Linux) or Windows runtime paths
+  cli.py          argument parsing, backend selection and startup
+  runtime.py      shared app core: control server, live config, animation, tracking
+  app.py          the GTK 4 backend: window, layer surface, frame clock
+  qt_app.py       the Qt 6 (PySide6) backend used on Windows
   config.py       settings, the TOML file, live updates and overrides
   palette.py      themes and their eye material (classic and deity palettes)
   geometry.py     the layout: one pure function from a size to two eyes
@@ -330,11 +345,12 @@ neo/
   render.py       the painting: sprite caches, masked lids, iris detail
   scene.py        the window stage: glow, mist, vignette and sparse dust
   control.py      the control channel client/server helpers and help text
-  panel.py        the GTK 4 settings window with a live preview
+  panel.py        the GTK 4 settings window with a live preview (Linux)
+  qt_panel.py     the Qt 6 settings window with a live preview (Windows)
   autostart.py    Omarchy/Hyprland hooks and the Windows Startup launcher
   monitors.py     output matching and pointer-to-monitor lookup
   platform.py     platform facts: default mode, paths, launcher, capabilities
-  windows.py      Win32 pointer/window/DPI and native GTK runtime discovery
+  windows.py      Win32 pointer/window/DPI, cairo and GTK runtime discovery
   power.py        the lock / DPMS pause watcher (F2, Linux/Hyprland)
   selfcheck.py    the offscreen invariants (`--selfcheck`)
   hyprland.py     Hyprland pointer/window and platform backend selection
@@ -345,7 +361,7 @@ install_windows.cmd  native Windows bootstrap entry point (calls the PS1)
 neo_eyes.cmd         native cmd/PowerShell launcher for the checkout's .venv
 
 tools/
-  install_windows.ps1  GTK 4 runtime + Python/.venv setup for native Windows
+  install_windows.ps1  minimal cairo runtime + PySide6 + Python/.venv setup (Windows)
   perf.py         CPU, frames, PSS, startup, the app's own timers (Linux)
   frame_floor.py  what a bare GTK layer surface costs per frame (Linux/Wayland)
   contact_sheet.py  the 1:1 sheets in docs/screenshots/ (cross-platform)
@@ -385,21 +401,28 @@ measurements in [docs/performance.md](docs/performance.md).
   rest the sampling rate drops to 10 Hz; a moving pointer is sampled at `fps`.
 - **Platforms**: `neo/platform.py` chooses the default mode, config and
   runtime paths, and the background launcher (`pythonw.exe` on Windows);
-  `neo/gtk.py` treats gtk4-layer-shell and GLibUnix as optional. Without
-  layer-shell (always on Windows, or on a compositor that lacks it),
-  `overlay` and `fullscreen` fall back to the normal window with a log line
-  and a note in `ctl status`. On Windows the pointer comes from Win32
-  `GetCursorPos`, the window rectangle from `GetClientRect`/`ClientToScreen`
-  (scaled by monitor DPI), and the control server uses a loopback TCP port
-  published in the runtime folder. Before Gtk is imported, `neo/bootstrap.py`
-  and `neo/windows.py` put the discovered GTK runtime (`NEO_EYES_GTK_ROOT`,
-  `%LOCALAPPDATA%\neo-eyes\gtk4`, or the active Python's own MSYS2/conda
-  folders) on the DLL search path with the GI, schema and pixbuf loader
-  variables, so `neo_eyes.cmd`, the Startup entry and a plain
-  `.venv\Scripts\python.exe neo_eyes.py` work from cmd/PowerShell without
-  activating MSYS2. Linux/Wayland keeps the layer-shell, Hyprland IPC and
-  Omarchy paths unchanged, and its lock/DPMS pause watcher is skipped on
-  Windows.
+  `neo/gtk.py` treats gtk4-layer-shell and GLibUnix as optional. The shared
+  core in `neo/runtime.py` owns the control server, live config reload,
+  animation and window tracking, so the GTK 4 backend (`neo/app.py`, Linux)
+  and the Qt 6 backend (`neo/qt_app.py`, Windows) only differ in their window
+  toolkit. The Qt backend paints the same cairo renderer into a `QImage`
+  surface (scaled by the device pixel ratio) and blits it once per frame;
+  cursor and window coordinates both use Qt's logical space, so gaze lines up
+  on mixed-DPI monitors. Without layer-shell (always on Windows, or on a
+  compositor that lacks it), `overlay` and `fullscreen` fall back to the
+  normal window with a log line and a note in `ctl status`. On Windows the
+  pointer comes from Win32 `GetCursorPos` and the control server uses a
+  loopback TCP port published in the runtime folder. Before cairo (or the
+  optional Gtk) is imported, `neo/bootstrap.py` and `neo/windows.py` put the
+  minimal cairo runtime (`%LOCALAPPDATA%\neo-eyes\cairo\bin`, override
+  `NEO_EYES_CAIRO_ROOT`) and, when present, the GTK runtime
+  (`NEO_EYES_GTK_ROOT`, `%LOCALAPPDATA%\neo-eyes\gtk4`, or the active
+  Python's own MSYS2/conda folders) on the DLL search path with the GI,
+  schema and pixbuf loader variables, so `neo_eyes.cmd`, the Startup entry
+  and a plain `.venv\Scripts\python.exe neo_eyes.py` work from
+  cmd/PowerShell without activating MSYS2. Linux/Wayland keeps the
+  layer-shell, Hyprland IPC and Omarchy paths unchanged, and its lock/DPMS
+  pause watcher is skipped on Windows.
 - **Multi-monitor**: outputs are matched by connector rather than object
   identity, and a global pointer point is matched against each monitor's
   logical `GdkMonitor` geometry. In auto overlay and fullscreen the pair
@@ -481,11 +504,12 @@ wakes — is included in this release.
 - [x] a small settings panel
 - [x] Omarchy autostart hook
 - [x] pause rendering when the session is locked or an output is off (DPMS)
-- [x] Windows port: window-first GTK 4 build, Win32 pointer/window tracking
-      with DPI scaling, TCP control channel, Startup-folder autostart,
-      Windows paths and docs
+- [x] Windows port: window-first Qt 6 backend sharing the cairo renderer and
+      core, Win32 pointer tracking, DPI-aware window geometry, TCP control
+      channel, Startup-folder autostart, Windows paths and docs
 - [x] native Windows setup: `install_windows.cmd` / `neo_eyes.cmd` with no
-      MSYS2 shell, automatic GTK runtime and matching Python/.venv setup
+      MSYS2 shell, minimal cairo runtime + PySide6 and matching Python/.venv
+      setup (GTK 4 fallback optional via `--backend gtk`)
 - [ ] packaging (AUR)
 
 ## License

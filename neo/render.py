@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import random
 import time
+from typing import TYPE_CHECKING
 
 import cairo
 
@@ -13,8 +14,10 @@ from .draw import _ellipse_path
 from .expression import Lid
 from .geometry import EyeShape, iris_radius
 from .scene import paint_scene
-from .gtk import Gtk
 from .util import _smoothstep
+
+if TYPE_CHECKING:
+    from .gtk import Gtk
 
 
 class RenderMixin:
@@ -27,7 +30,7 @@ class RenderMixin:
 
     # -- painting ---------------------------------------------------------- #
 
-    def draw(self, area: Gtk.DrawingArea, cr: cairo.Context,
+    def draw(self, area: Gtk.DrawingArea | None, cr: cairo.Context,
              width: int, height: int) -> None:
         """Timed wrapper; the render itself lives in _render (N5)."""
         start = time.perf_counter()
@@ -35,7 +38,7 @@ class RenderMixin:
         cost = (time.perf_counter() - start) * 1000.0
         self.draw_ms = cost if not self.draw_ms else self.draw_ms * 0.9 + cost * 0.1
 
-    def _render(self, _area: Gtk.DrawingArea, cr: cairo.Context,
+    def _render(self, _area: Gtk.DrawingArea | None, cr: cairo.Context,
                 width: int, height: int) -> None:
         if self.design is None:
             self.width, self.height = float(width), float(height)

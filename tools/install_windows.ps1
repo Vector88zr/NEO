@@ -1,4 +1,5 @@
-# Native Windows setup for neo-eyes: GTK 4 runtime, PyGObject, pycairo, venv.
+# Native Windows setup for neo-eyes: Qt (PySide6) backend, minimal cairo
+# runtime, .venv.
 #
 # Run from the repository root with:
 #
@@ -8,13 +9,14 @@
 #
 #     powershell -ExecutionPolicy Bypass -File tools\install_windows.ps1
 #
-# It needs no MSYS2 shell and no administrator rights.  The GTK 4 runtime
-# comes from the official gvsbuild GTK4 zip and is extracted to
-# %LOCALAPPDATA%\neo-eyes\gtk4.  If no installed 64-bit CPython matches the
-# PyGObject wheel bundled with that runtime, the matching python.org version
-# is downloaded and installed for the current user under
+# It needs no MSYS2 shell and no administrator rights.  The gvsbuild archive
+# supplies the official pycairo wheel and the nine cairo DLLs; only those are
+# extracted, to %LOCALAPPDATA%\neo-eyes\cairo (about 6 MB instead of the full
+# GTK 4 runtime).  PySide6-Essentials comes from PyPI.  If no installed 64-bit
+# CPython matches the pycairo wheel, the matching python.org version is
+# downloaded and installed for the current user under
 # %LOCALAPPDATA%\neo-eyes\python-<tag>.  A .venv in the checkout receives the
-# wheels; afterwards neo_eyes.cmd runs from cmd.exe, PowerShell or Explorer.
+# packages; afterwards neo_eyes.cmd runs from cmd.exe, PowerShell or Explorer.
 
 [CmdletBinding()]
 param(
@@ -45,13 +47,17 @@ if (-not $LocalBase) {
     $LocalBase = Join-Path $HOME "AppData\Local"
 }
 $InstallRoot = Join-Path $LocalBase "neo-eyes"
-$GtkDir = Join-Path $InstallRoot "gtk4"
+$CairoDir = Join-Path $InstallRoot "cairo"
 $DownloadDir = Join-Path $InstallRoot "downloads"
 $VenvDir = Join-Path $RepoRoot ".venv"
 $VenvPython = Join-Path $VenvDir "Scripts\python.exe"
 
 $PINNED_VERSION = "2026.12.0"
 $PINNED_SHA256 = "f79c14dd320d1afd62baf2652d62ee96a589a418b43ed4f3772c70fc9df92610"
+$CairoDlls = @(
+    "cairo-2.dll", "fontconfig-1.dll", "freetype-6.dll", "iconv.dll",
+    "intl.dll", "libexpat.dll", "libpng16.dll", "pixman-1-0.dll", "zlib1.dll"
+)
 
 function New-Directory {
     param([string]$Path)
@@ -81,23 +87,36 @@ function Resolve-GtkTag {
     return [string]($release.tag_name)
 }
 
-function Install-GtkRuntime {
+function Install-CairoRuntime {
     param([string]$Tag)
-    $ready = (Test-Path -LiteralPath (Join-Path $GtkDir "bin\gtk-4-1.dll")) -and `
-             (Test-Path -LiteralPath (Join-Path $GtkDir "lib\girepository-1.0\Gtk-4.0.typelib"))
+    $ready = $true
+    foreach ($dll in $CairoDlls) {
+        if (-not (Test-Path -LiteralPath (Join-Path $CairoDir "bin\$dll"))) {
+            $ready = $false
+            break
+        }
+    }
+    if ($ready) {
+        $wheel = Get-ChildItem -LiteralPath (Join-Path $CairoDir "wheels") `
+            -Filter "pycairo-*-win_amd64.whl" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if (-not $wheel) {
+            $ready = $false
+        }
+    }
     if ($ready -and -not $Reinstall) {
-        Write-Host "GTK 4 runtime already present: $GtkDir"
+        Write-Host "cairo runtime already present: $CairoDir"
         return
     }
-    if ($Reinstall -and (Test-Path -LiteralPath $GtkDir)) {
-        Remove-Item -LiteralPath $GtkDir -Recurse -Force
+    if ($Reinstall -and (Test-Path -LiteralPath $CairoDir)) {
+        Remove-Item -LiteralPath $CairoDir -Recurse -Force
     }
 
     $asset = "GTK4_Gvsbuild_${Tag}_x64.zip"
     $archivePath = $GtkArchive
     if ($archivePath) {
         if (-not (Test-Path -LiteralPath $archivePath)) {
-            throw "GTK archive not found: $archivePath"
+            throw "gvsbuild archive not found: $archivePath"
         }
         $archivePath = (Resolve-Path -LiteralPath $archivePath).Path
     } else {
@@ -114,41 +133,68 @@ function Install-GtkRuntime {
             $hash = (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($hash -ne $PINNED_SHA256) {
                 Remove-Item -LiteralPath $cached -Force
-                throw "GTK archive checksum mismatch for $asset (got $hash)."
+                throw "gvsbuild archive checksum mismatch for $asset (got $hash)."
             }
         }
         $archivePath = $cached
     }
 
-    Write-Host "Extracting GTK 4 runtime to $GtkDir ..."
-    $tempDir = "$GtkDir.tmp-" + [guid]::NewGuid().ToString("N")
+    Write-Host "Extracting the minimal cairo runtime to $CairoDir ..."
+    $tempDir = "$CairoDir.tmp-" + [guid]::NewGuid().ToString("N")
     New-Directory $tempDir
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     try {
-        [System.IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $tempDir)
-        $gtkDll = Join-Path $tempDir "bin\gtk-4-1.dll"
-        if (-not (Test-Path -LiteralPath $gtkDll)) {
-            throw "The archive does not look like a gvsbuild GTK4 runtime (no bin\gtk-4-1.dll)."
+        $wanted = @{}
+        foreach ($dll in $CairoDlls) {
+            $wanted["bin/$dll"] = $true
         }
-        if (Test-Path -LiteralPath $GtkDir) {
-            Remove-Item -LiteralPath $GtkDir -Recurse -Force
+        $foundWheel = $false
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($archivePath)
+        try {
+            foreach ($entry in $zip.Entries) {
+                $name = $entry.FullName
+                $isWheel = $name -match "^wheels/pycairo-[^/]+-win_amd64\.whl$"
+                if (-not $isWheel -and -not $wanted.ContainsKey($name)) {
+                    continue
+                }
+                $destination = Join-Path $tempDir ($name -replace "/", "\")
+                New-Directory (Split-Path -Parent $destination)
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile(
+                    $entry, $destination, $true)
+                if ($isWheel) {
+                    $foundWheel = $true
+                }
+            }
+        } finally {
+            $zip.Dispose()
         }
-        Move-Item -LiteralPath $tempDir -Destination $GtkDir
+        foreach ($dll in $CairoDlls) {
+            if (-not (Test-Path -LiteralPath (Join-Path $tempDir "bin\$dll"))) {
+                throw "The archive does not look like a gvsbuild runtime (missing bin\$dll)."
+            }
+        }
+        if (-not $foundWheel) {
+            throw "The archive does not contain a pycairo Windows wheel."
+        }
+        if (Test-Path -LiteralPath $CairoDir) {
+            Remove-Item -LiteralPath $CairoDir -Recurse -Force
+        }
+        Move-Item -LiteralPath $tempDir -Destination $CairoDir
     } catch {
         if (Test-Path -LiteralPath $tempDir) {
             Remove-Item -LiteralPath $tempDir -Recurse -Force
         }
         throw
     }
-    Set-Content -LiteralPath (Join-Path $GtkDir ".neo-eyes-gvsbuild") -Value $Tag -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $CairoDir ".neo-eyes-gvsbuild") -Value $Tag -Encoding ASCII
 }
 
 function Get-WheelPythonTag {
-    $wheelsDir = Join-Path $GtkDir "wheels"
-    $wheel = Get-ChildItem -LiteralPath $wheelsDir -Filter "pygobject-*-win_amd64.whl" `
+    $wheelsDir = Join-Path $CairoDir "wheels"
+    $wheel = Get-ChildItem -LiteralPath $wheelsDir -Filter "pycairo-*-win_amd64.whl" `
         -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $wheel) {
-        throw "No PyGObject Windows wheel found in $wheelsDir."
+        throw "No pycairo Windows wheel found in $wheelsDir."
     }
     if ($wheel.Name -match "-cp(\d+)-") {
         return $Matches[1]
@@ -196,7 +242,7 @@ function Find-CompatiblePython {
         }
         $found = Test-PythonMatch -Exe $Python -Tag $Tag
         if (-not $found) {
-            throw "The Python at $Python is not 64-bit CPython cp$Tag, which the GTK runtime wheels need."
+            throw "The Python at $Python is not 64-bit CPython cp$Tag, which the cairo runtime wheel needs."
         }
         Write-Host "Using Python $found"
         return $found
@@ -302,9 +348,9 @@ New-Directory $InstallRoot
 New-Directory $DownloadDir
 
 $Tag = Resolve-GtkTag -Requested $GtkVersion
-Install-GtkRuntime -Tag $Tag
+Install-CairoRuntime -Tag $Tag
 $PythonTag = Get-WheelPythonTag
-Write-Host "GTK runtime wheel tag: cp$PythonTag"
+Write-Host "cairo wheel Python tag: cp$PythonTag"
 
 if ($Reinstall -and (Test-Path -LiteralPath $VenvDir)) {
     Remove-Item -LiteralPath $VenvDir -Recurse -Force
@@ -332,23 +378,34 @@ if (-not $venvReady) {
     }
 }
 
-$wheelDir = Join-Path $GtkDir "wheels"
-Write-Host "Installing PyGObject and pycairo from $wheelDir ..."
+$wheelDir = Join-Path $CairoDir "wheels"
+Write-Host "Installing pycairo from $wheelDir ..."
 & $VenvPython -m pip install --disable-pip-version-check --no-index `
-    "--find-links=$wheelDir" --force-reinstall pygobject pycairo
+    "--find-links=$wheelDir" --force-reinstall pycairo
 if ($LASTEXITCODE -ne 0) {
-    throw "Installing the PyGObject/pycairo wheels failed."
+    throw "Installing the pycairo wheel failed."
+}
+Write-Host "Installing PySide6-Essentials ..."
+& $VenvPython -m pip install --disable-pip-version-check "PySide6-Essentials>=6.8"
+if ($LASTEXITCODE -ne 0) {
+    throw "Installing PySide6-Essentials failed."
 }
 
-$env:NEO_EYES_GTK_ROOT = $GtkDir
-Write-Host "Checking GTK 4 and the neo-eyes selfcheck ..."
+Remove-Item Env:NEO_EYES_GTK_ROOT -ErrorAction SilentlyContinue
+$env:NEO_EYES_CAIRO_ROOT = $CairoDir
+Write-Host "Checking cairo, Qt and the neo-eyes selfcheck ..."
 & $VenvPython $EntryScript --selfcheck
 if ($LASTEXITCODE -ne 0) {
     throw "neo-eyes --selfcheck failed; see the error above."
 }
+$probe = "import sys; sys.path.insert(0, r'$RepoRoot'); from neo.bootstrap import preload; preload([], ''); import cairo; from PySide6 import QtCore; print('  cairo', cairo.version, '| Qt', QtCore.qVersion())"
+& $VenvPython -c $probe
+if ($LASTEXITCODE -ne 0) {
+    throw "The Qt/cairo import check failed; see the error above."
+}
 
 Write-Host ""
-Write-Host "neo-eyes is ready."
+Write-Host "neo-eyes is ready (Qt backend, cairo renderer)."
 Write-Host "  Run:      $RepoRoot\neo_eyes.cmd"
 Write-Host "  Control:  $RepoRoot\neo_eyes.cmd ctl status"
 Write-Host "  Startup:  $RepoRoot\neo_eyes.cmd autostart install startup"

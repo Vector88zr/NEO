@@ -1,9 +1,10 @@
 """Platform facts shared by the rest of the package.
 
 neo-eyes is primarily a Wayland/Hyprland overlay, but the same renderer and
-settings work as a normal GTK 4 window on Windows.  Keeping the platform
-checks here means the paint path never has to ask what OS it is on: only the
-desktop integration (paths, cursor, window tracking, autostart and IPC) does.
+settings work as a normal Qt 6 window on Windows (with GTK 4 as an optional
+fallback).  Keeping the platform checks here means the paint path never has to
+ask what OS it is on: only the desktop integration (paths, cursor, window
+tracking, autostart and IPC) does.
 """
 
 from __future__ import annotations

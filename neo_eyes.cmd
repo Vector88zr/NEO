@@ -1,7 +1,6 @@
 @echo off
 setlocal
 set "NEO_ROOT=%~dp0"
-if not defined NEO_EYES_GTK_ROOT if exist "%LOCALAPPDATA%\neo-eyes\gtk4\bin\gtk-4-1.dll" set "NEO_EYES_GTK_ROOT=%LOCALAPPDATA%\neo-eyes\gtk4"
 if exist "%NEO_ROOT%.venv\Scripts\python.exe" goto venv
 where py >nul 2>nul
 if not errorlevel 1 goto pyl

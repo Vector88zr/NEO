@@ -1,4 +1,4 @@
-"""Pre-Gtk startup: Linux layer-shell link order, Windows GTK runtime paths.
+"""Pre-import startup: Linux layer-shell link order, Windows DLL paths.
 
 On Linux/Wayland, gtk4-layer-shell must be linked before libwayland-client,
 or the layer-shell symbols resolve against the wrong client.  The supported
@@ -6,10 +6,13 @@ trick is to re-exec the interpreter once with the library preloaded, so this
 module has to stay importable without Gtk and has to run before anything
 imports it.
 
-On Windows this module instead discovers the GTK 4 DLLs/typelibs of the active
-Python environment (conda/pixi, MSYS2 UCRT64 or ``NEO_EYES_GTK_ROOT``) before
-Gtk is imported, so native cmd/PowerShell and the ``neo_eyes.cmd`` launcher
-work without activating an MSYS2 shell.  Other platforms are a no-op.
+On Windows this module instead puts the minimal cairo runtime
+(``%LOCALAPPDATA%\\neo-eyes\\cairo`` or ``NEO_EYES_CAIRO_ROOT``) and, when
+present, the optional GTK 4 DLLs/typelibs of the active Python environment
+(conda/pixi, MSYS2 UCRT64, ``NEO_EYES_GTK_ROOT`` or the per-user default) on
+the DLL search path before cairo or Gtk is imported, so native cmd/PowerShell
+and the ``neo_eyes.cmd`` launcher work without activating an MSYS2 shell.
+Other platforms are a no-op.
 """
 
 from __future__ import annotations
