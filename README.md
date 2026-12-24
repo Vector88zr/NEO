@@ -292,6 +292,14 @@ normal window on both):
 python3 neo_eyes.py panel
 ```
 
+On Windows, after `install_windows.cmd`, open the Qt panel with the native
+launcher (no GTK needed; use `.\neo_eyes.cmd` in PowerShell):
+
+```bat
+neo_eyes.cmd panel
+neo_eyes.cmd panel --config C:\path\to\config.toml
+```
+
 It shows a live preview drawn by the real renderer, with three pages —
 **Look** (theme, accent, sclera, outline, size, eye ratio, spread, pupil),
 **Place** (mode, position, margin, backdrop) and **Life** (frame rate,
@@ -321,6 +329,7 @@ python3 neo_eyes.py --init-config      # write the default config and exit
 python3 neo_eyes.py --list-themes
 python3 neo_eyes.py --version         # print the release version
 python3 neo_eyes.py panel              # settings panel with live preview (GTK 4 / Qt)
+neo_eyes.cmd panel                     # native Windows Qt settings panel
 python3 neo_eyes.py autostart install  # Linux hooks (Windows: startup target)
 neo_eyes.cmd autostart install startup # native Windows Startup folder entry
 python3 neo_eyes.py --selfcheck     # geometry and config invariants, no window
