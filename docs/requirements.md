@@ -4,7 +4,7 @@
 **Baseline:** v0.1.0 (a single 1352-line `neo_eyes.py`); the program is now
 the `neo/` package with `neo_eyes.py` as its entry point (see README)
 **Owner:** @Vector88zr
-**Last updated:** 2026-12-23
+**Last updated:** 2026-12-25
 
 This document defines what neo-eyes must do before a release. It is the input
 for implementation, so every requirement is written to be verifiable: either
@@ -287,7 +287,8 @@ F3 (AUR packaging). A7, E4, F1, F2, F4 and V11 have landed; D4's idle-drift
 easing note is superseded by the R5 glance saccades, V12 (theme redesign and
 Iranian-deity palettes) landed after the `v0.3.0` tag, and the Windows port
 (W1–W8) landed on 2026-12-22; the native cmd/PowerShell setup (W9) landed
-on 2026-12-23.
+on 2026-12-23, and the Qt 6 Windows backend with the shared core (W10)
+landed on 2026-12-25.
 
 ## 10. Milestones
 
@@ -298,8 +299,8 @@ on 2026-12-23.
 | M3 — life | C3, C4, B4, N1–N7 measured | AC-3 and AC-4 pass; a measurement note is committed ✓ |
 | M4 — the look | V1–V9, contact sheet, measured cost | The eyes read as spheres with real lids at every size; `--selfcheck` holds the invariants ✓ |
 | M5 — polish and ship | A7, A9, E4, F1, F2, F4, V11, docs and README | Tag `v0.3.0`; autostart documented ✓ |
-| Platform — Windows port | W1–W8: window fallback, Win32 pointer/window tracking with DPI, TCP control, Startup launcher, platform paths | Offscreen selfcheck covers both control endpoints and Windows startup; Linux/Wayland behaviour unchanged ✓ (2026-12-22) |
-| Platform — native Windows setup | W9: cmd/PowerShell installer and launcher without MSYS2, gvsbuild GTK runtime, matching Python/.venv | Installer script and runtime discovery covered by selfcheck; real Windows run still manual |
+| Platform — Windows port | W1–W8: window fallback, Qt logical pointer/window tracking with DPI, TCP control, Startup launcher, platform paths | Offscreen selfcheck covers both control endpoints and Windows startup; Linux/Wayland behaviour unchanged ✓ (2026-12-22) |
+| Platform — native Windows setup | W9–W10: cmd/PowerShell installer and launcher without MSYS2, minimal cairo runtime + PySide6, shared core with Qt/GTK backends, matching Python/.venv | Installer script, runtime discovery and backend selection covered by selfcheck; real Windows run still manual |
 | Later | A8, C5–C6, D5, D7, F3 | — |
 
 ## 11. How to verify
@@ -314,10 +315,11 @@ on 2026-12-23.
 - Scripted: `python3 neo_eyes.py --selfcheck` renders nothing and checks the
   geometry grid, the linear scaling, and the config bounds; it exits non-zero
   on an overflow, a broken ratio, a missing gaze margin or a bad coercion.
-  It also checks the platform defaults and layer-shell fallback, the Win32
-  helper fallbacks, `pythonw.exe` launcher selection, the Windows Startup
-  install/remove round-trip and both control endpoint kinds (Unix socket and
-  loopback TCP) inside temp directories.
+  It also checks the platform defaults, Windows backend selection, the
+  layer-shell fallback (including that the renderer and eye cap follow the
+  effective window mode), the Win32 helper fallbacks, `pythonw.exe` launcher
+  selection, the Windows Startup install/remove round-trip and both control
+  endpoint kinds (Unix socket and loopback TCP) inside temp directories.
 - Measurement: `python3 tools/perf.py LABEL SECONDS -- <args>` (CPU, frames,
   PSS, startup, the app's own timers), `tools/frame_floor.py` for the GTK floor,
   and `ctl status` for the live counters; results and method are recorded in
@@ -456,7 +458,7 @@ same single-instance app, `ctl` protocol and settings panel.
 |----|-----|-------------|
 | W1 | P0 | `neo/platform.py` owns platform facts: `DEFAULT_MODE` is `window` on Windows and `overlay` elsewhere, config lives in `%APPDATA%\neo-eyes\config.toml` on Windows (`~/.config/neo-eyes/config.toml` on POSIX), runtime state and the control endpoint live in `%LOCALAPPDATA%\neo-eyes\run` on Windows, and background launches prefer `pythonw.exe` when it exists. |
 | W2 | P0 | `neo/gtk.py` treats `Gtk4LayerShell` and `GLibUnix` as optional; `Gtk4LayerShell` is only required on Wayland. Without layer-shell (always on Windows), `overlay` and `fullscreen` requests fall back to `window` mode with one log line and a `ctl status` note instead of exiting, and Unix signal setup falls back to Python `signal` handlers. |
-| W3 | P0 | On Windows a Qt 6 (PySide6) window backend paints the shared cairo renderer into a `QImage` buffer, scaled by the device pixel ratio; the pointer is read through Win32 `GetCursorPos` and the window rectangle is the widget's logical geometry mapped to the screen, so both use the same logical coordinate space on mixed-DPI monitors. The GTK 4 Win32 helpers keep `FindWindowW` + `GetClientRect`/`ClientToScreen` with `GetDpiForWindow`/`GetDpiForMonitor` scaling as the optional fallback backend. Only `ctypes` from the standard library is used for Win32. |
+| W3 | P0 | On Windows a Qt 6 (PySide6) window backend paints the shared cairo renderer into a `QImage` buffer, scaled by the device pixel ratio; both the pointer (`QCursor.pos`) and the window rectangle (`mapToGlobal`) use Qt's logical coordinate space, so the gaze lines up on mixed-DPI monitors. The optional GTK 4 fallback keeps the Win32 `GetCursorPos` / `FindWindowW` + `GetClientRect`/`ClientToScreen` helpers with `GetDpiForWindow`/`GetDpiForMonitor` scaling, using only `ctypes` from the standard library. |
 | W4 | P0 | The control channel uses `AF_UNIX` on POSIX and a loopback TCP listener on `127.0.0.1` on Windows, publishing the chosen port in `control.port`; `ctl`, `probe_control` and the panel use the same protocol, and stale endpoint files are replaced on start and removed on quit. Commands that request an unavailable layer mode report the effective window mode. |
 | W5 | P0 | Windows autostart manages a marker-guarded `neo-eyes.cmd` launcher in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`: install is idempotent, status reports the state, remove deletes only a launcher written by neo-eyes, and a foreign file is never overwritten. |
 | W6 | P0 | Linux/Wayland behaviour is unchanged: gtk4-layer-shell, Hyprland pointer/window IPC, Omarchy theme following and hooks, `AF_UNIX` control and lock/DPMS pausing remain the defaults. On Windows the Hyprland lock/DPMS watcher is skipped and Omarchy theme lookup falls back to the default palette without warnings unless `theme = "omarchy"` was explicitly chosen. |

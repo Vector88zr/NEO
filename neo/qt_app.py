@@ -219,6 +219,7 @@ class QtApp(AppBase):
 
     def run(self) -> int:
         self._layer_shell = False
+        self._sync_view_mode()
         QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
             Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
         app = QApplication.instance()
@@ -287,6 +288,9 @@ class QtApp(AppBase):
 
     # -- animation --------------------------------------------------------- #
 
+    def _frame_interval_ms(self) -> int:
+        return max(4, int(1000 / max(10, min(240, self.config.fps))))
+
     def _start_tick(self) -> None:
         if self._paused_reason is not None or self.app is None:
             return
@@ -295,8 +299,7 @@ class QtApp(AppBase):
             timer.setTimerType(Qt.TimerType.CoarseTimer)
             timer.timeout.connect(self._on_frame)
             self._frame_timer = timer
-        interval = max(4, int(1000 / max(10, min(240, self.config.fps))))
-        self._frame_timer.setInterval(interval)
+        self._frame_timer.setInterval(self._frame_interval_ms())
         if not self._frame_timer.isActive():
             self._frame_timer.start()
 
@@ -338,6 +341,9 @@ class QtApp(AppBase):
             self._apply_mode()
         elif config.backdrop != old.backdrop:
             self._request_redraw()
+        if config.fps != old.fps and self._frame_timer is not None \
+                and self._frame_timer.isActive():
+            self._frame_timer.setInterval(self._frame_interval_ms())
 
     def _apply_mode(self) -> None:
         self._fullscreen_monitor = None

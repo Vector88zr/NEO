@@ -92,6 +92,7 @@ class App(AppBase):
         self._layer_shell = bool(
             Gtk4LayerShell is not None and Gtk4LayerShell.is_supported()
         )
+        self._sync_view_mode()
         if not self._layer_shell and self.config.mode != "window":
             log(f"{platform_name()}: gtk4-layer-shell unavailable; "
                 "running in window mode")

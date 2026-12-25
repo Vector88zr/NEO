@@ -30,11 +30,11 @@ cairo renderer.
   (Linux/Wayland layer shell)
 - **Windows support**: the same renderer and settings run as a normal Qt 6
   (PySide6) window on Windows 10/11, with cairo painting straight into a
-  `QImage` buffer. The pointer comes from Win32 `GetCursorPos`, the window
-  rectangle from Qt's logical geometry (so mixed-DPI monitors line up),
-  changes still go over `ctl`/the panel through a loopback control channel,
-  and autostart uses the Startup folder — the Win32 helpers use the standard
-  library's `ctypes`. GTK 4 remains an optional fallback backend
+  `QImage` buffer. The pointer (`QCursor.pos`) and the window rectangle
+  (`mapToGlobal`) both come from Qt's logical desktop coordinates, so the
+  gaze lines up on mixed-DPI monitors; changes still go over `ctl`/the panel
+  through a loopback control channel, and autostart uses the Startup folder.
+  The Win32 `ctypes` helpers serve the optional GTK 4 fallback backend
   (`--backend gtk`)
 - **Theme aware**: picks up the Omarchy accent colour and light/dark mode,
   mixing it deeper into the iris so a desktop theme switch reads clearly, and
@@ -82,10 +82,10 @@ cairo renderer.
   socket), GTK 4, PyGObject, pycairo, gtk4-layer-shell
 - **Windows 10/11**: PySide6-Essentials (Qt 6) and pycairo with a minimal
   cairo runtime (nine DLLs, about 6 MB) — no GTK, no PyGObject and no
-  gtk4-layer-shell needed; the Win32 pointer helpers use the standard
-  library's `ctypes`. A one-command native installer provisions it and
+  gtk4-layer-shell needed. A one-command native installer provisions it and
   Python without MSYS2 and without administrator rights. GTK 4 with
-  PyGObject is only needed for the optional fallback backend.
+  PyGObject is only needed for the optional fallback backend, whose Win32
+  pointer/window helpers use the standard library's `ctypes`.
 - Python 3.11+
 
 On Arch:
@@ -142,9 +142,10 @@ neo_eyes.cmd --backend gtk          :: optional fallback if GTK 4 is present
 
 You can also run `python neo_eyes.py` (or `py neo_eyes.py`) directly when
 your Python environment already has Qt/cairo (or GTK 4). `--backend auto`
-(the default) chooses Qt when `PySide6` is importable and GTK otherwise;
-`--backend qt` or `--backend gtk` force one. Stop it with `Ctrl+C`,
-`neo_eyes.py ctl quit`, or `pkill -f neo_eyes.py` on Linux.
+(the default) chooses Qt on Windows when `PySide6` is importable and GTK
+otherwise (Linux defaults to GTK); `--backend qt` or `--backend gtk` force
+one. Stop it with `Ctrl+C`, `neo_eyes.py ctl quit`, or `pkill -f neo_eyes.py`
+on Linux.
 
 The first run writes a commented config to `~/.config/neo-eyes/config.toml`
 on Linux, and to `%APPDATA%\neo-eyes\config.toml` on Windows. On Windows
@@ -419,9 +420,11 @@ measurements in [docs/performance.md](docs/performance.md).
   cursor and window coordinates both use Qt's logical space, so gaze lines up
   on mixed-DPI monitors. Without layer-shell (always on Windows, or on a
   compositor that lacks it), `overlay` and `fullscreen` fall back to the
-  normal window with a log line and a note in `ctl status`. On Windows the
-  pointer comes from Win32 `GetCursorPos` and the control server uses a
-  loopback TCP port published in the runtime folder. Before cairo (or the
+  normal window with a log line and a note in `ctl status`, and the renderer
+  uses the effective window mode's stage and eye cap rather than the
+  configured layer mode. On Windows the control server uses a loopback TCP
+  port published in the runtime folder; the Win32 `ctypes` pointer/window
+  helpers remain for the optional GTK fallback. Before cairo (or the
   optional Gtk) is imported, `neo/bootstrap.py` and `neo/windows.py` put the
   minimal cairo runtime (`%LOCALAPPDATA%\neo-eyes\cairo\bin`, override
   `NEO_EYES_CAIRO_ROOT`) and, when present, the GTK runtime
@@ -514,7 +517,7 @@ wakes — is included in this release.
 - [x] Omarchy autostart hook
 - [x] pause rendering when the session is locked or an output is off (DPMS)
 - [x] Windows port: window-first Qt 6 backend sharing the cairo renderer and
-      core, Win32 pointer tracking, DPI-aware window geometry, TCP control
+      core, Qt logical pointer/window tracking, DPI-aware geometry, TCP control
       channel, Startup-folder autostart, Windows paths and docs
 - [x] native Windows setup: `install_windows.cmd` / `neo_eyes.cmd` with no
       MSYS2 shell, minimal cairo runtime + PySide6 and matching Python/.venv

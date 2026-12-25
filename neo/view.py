@@ -45,6 +45,11 @@ class EyesView(RenderMixin):
         self.cursor = cursor
         self.tracker = tracker
         self.demo = demo
+        # The toolkit's effective presentation mode ("window" when the
+        # platform has no layer-shell, even if config.mode asks for overlay
+        # or fullscreen).  Left as None for standalone previews, which use
+        # config.mode directly.
+        self.mode: str | None = None
 
         self.width = 360
         self.height = 170
@@ -100,11 +105,15 @@ class EyesView(RenderMixin):
 
     # -- geometry ---------------------------------------------------------- #
 
+    def active_mode(self) -> str:
+        """The presentation mode the renderer and geometry must follow."""
+        return self.mode or getattr(self.config, "mode", "overlay")
+
     def _max_eye(self) -> float:
         """Eye height cap. Zero means: no mode caps it, only max_eye."""
         if self.config.max_eye > 0:
             return float(self.config.max_eye)
-        mode = getattr(self.config, "mode", "overlay")
+        mode = self.active_mode()
         if mode == "fullscreen":
             return self.height * 0.28
         if mode == "window":

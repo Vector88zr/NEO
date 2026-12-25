@@ -673,6 +673,25 @@ def selfcheck(stream=sys.stdout) -> int:
     check(lum(centre) > lum(corner),
           "R3: the glow stage has no lit centre")
 
+    # A platform without layer-shell (Windows, or Wayland without the
+    # protocol) runs in window mode even when config.mode asks for overlay:
+    # the stage, eye cap and outline suppression must follow the effective
+    # mode rather than the configured layer mode.
+    layerless = Config(theme="mono", mode="overlay", backdrop="black")
+    layerless_view = EyesView(layerless, build_palette(layerless),
+                              HyprCursor(), WindowTracker("neo-eyes"))
+    layerless_view.mode = "window"
+    layerless_view.width, layerless_view.height = 640.0, 400.0
+    layerless_view.look = [(0.0, 0.0), (0.0, 0.0)]
+    layerless_surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 640, 400)
+    layerless_view.draw(None, cairo.Context(layerless_surface), 640, 400)
+    layerless_surface.flush()
+    red, green, blue, alpha = pixel(layerless_surface, 0, 0)
+    check(layerless_view._scene is not None
+          and alpha > 0.99 and red + green + blue < 0.02
+          and layerless_view._max_eye() <= 400 * EyesView.SCENE_EYE + 0.01,
+          "platform: effective window mode did not drive the stage and eye cap")
+
     # R4: the creature pass. The iris fills the eye, the pupil fills the
     # iris, the sclera is mint and the hood is emerald; a resting eye is lit
     # from below. These are the proportions the look is tuned against.
@@ -904,6 +923,27 @@ def selfcheck(stream=sys.stdout) -> int:
           "config: template mode is not platform-aware")
     check(platform_module.supports_omarchy() == platform_module.IS_LINUX,
           "platform: Omarchy support is not Linux-only")
+
+    from . import cli as cli_module
+    original_win = cli_module.IS_WINDOWS
+    original_qt = cli_module._qt_available
+    try:
+        cli_module._qt_available = lambda: True
+        cli_module.IS_WINDOWS = True
+        check(cli_module._select_backend("auto") == "qt"
+              and cli_module._select_backend("qt") == "qt"
+              and cli_module._select_backend("gtk") == "gtk",
+              "platform: Windows backend selection did not prefer Qt")
+        cli_module.IS_WINDOWS = False
+        check(cli_module._select_backend("auto") == "gtk",
+              "platform: Linux backend selection did not default to GTK")
+        cli_module.IS_WINDOWS = True
+        cli_module._qt_available = lambda: False
+        check(cli_module._select_backend("auto") == "gtk",
+              "platform: Windows auto did not fall back to GTK without PySide6")
+    finally:
+        cli_module.IS_WINDOWS = original_win
+        cli_module._qt_available = original_qt
     check(platform_module.effective_mode("overlay", False) == "window"
           and platform_module.effective_mode("fullscreen", False) == "window"
           and platform_module.effective_mode("overlay", True) == "overlay"

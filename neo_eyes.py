@@ -27,12 +27,14 @@ def main() -> int:
     except (ImportError, OSError, ValueError) as error:
         if not sys.platform.startswith("win") or "neo.gtk" in sys.modules:
             raise
-        print("neo-eyes: could not load GTK 4 / PyGObject with this Python.",
+        print("neo-eyes: could not load its window backend with this Python.",
               file=sys.stderr)
         print(f"  Python: {sys.executable}", file=sys.stderr)
         print(f"  Error:  {error}", file=sys.stderr)
         print("  Run install_windows.cmd once, then start with neo_eyes.cmd "
               "(prefix with .\\ in PowerShell).", file=sys.stderr)
+        print("  Qt needs PySide6-Essentials + cairo; the GTK 4 fallback "
+              "needs PyGObject.", file=sys.stderr)
         return 1
 
 

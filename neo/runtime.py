@@ -51,6 +51,7 @@ class AppBase:
         self._control_watch: int | None = None
         self._control_poll: int | None = None
         self._layer_shell = False
+        self._sync_view_mode()
         self._quitting = False
         self._mtime = self._stat_config()
         self._next_stat = 0.0
@@ -146,6 +147,10 @@ class AppBase:
         interactive = self.config.interactive if mode == "fullscreen" else False
         return (mode, interactive)
 
+    def _sync_view_mode(self) -> None:
+        """Tell the shared view which effective mode to paint and size for."""
+        self.view.mode = self._mode
+
     # -- lifecycle --------------------------------------------------------- #
 
     def quit(self) -> None:
@@ -236,6 +241,7 @@ class AppBase:
         old = self.config
         self.config = config
         self.view.config = config
+        self._sync_view_mode()
 
         if (config.theme, config.accent, config.sclera, config.outline) != (
             old.theme, old.accent, old.sclera, old.outline

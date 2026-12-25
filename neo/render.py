@@ -48,7 +48,7 @@ class RenderMixin:
         cr.set_operator(cairo.OPERATOR_CLEAR)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
-        if getattr(self.config, "mode", "overlay") == "window":
+        if self.active_mode() == "window":
             # The stage is opaque and cached; the eyes composite on top.
             self._ensure_cache()
             if self._scene is not None:
@@ -152,7 +152,7 @@ class RenderMixin:
 
     def _ensure_cache(self) -> None:
         config = self.config
-        mode = getattr(config, "mode", "overlay")
+        mode = self.active_mode()
         key = (self.width, self.height, self.origin, self.palette, config.shadow,
                config.eye_ratio, config.spread, config.max_eye, config.pupil,
                mode, getattr(config, "backdrop", "glow"))
@@ -346,7 +346,7 @@ class RenderMixin:
         In window mode there is no stroke at all: the stage's own glow closes
         the eye's edge, and a stroke would only add a dark ring around it.
         """
-        if getattr(self.config, "mode", "overlay") == "window":
+        if self.active_mode() == "window":
             return
         cr.set_source_rgba(*self.palette.outline, 0.14)
         cr.set_line_width(max(1.0, shape.ry * 0.011))
