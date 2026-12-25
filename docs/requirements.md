@@ -281,9 +281,10 @@ Already satisfied by v0.1.0: A4, B1, C1, D6 (checked by the scaling assertions
 in `--selfcheck`), N8 (partly), N9 (no sockets other than the Hyprland and
 control sockets).
 
-Deferred after `v0.3.0`: A8 (all outputs), C5–C6 (title-bar glance and
-curious tilt), D5 (`single`/`grid` compositions), D7 (blush and lashes) and
-F3 (AUR packaging). A7, E4, F1, F2, F4 and V11 have landed; D4's idle-drift
+Deferred after `v0.3.0`: C5–C6 (title-bar glance and curious tilt), D7
+(blush and lashes) and F3 (AUR packaging). A8 (all outputs, `screen = "all"`)
+and D5 (`single`/`grid` compositions) are parked at the very end of the
+roadmap, after those. A7, E4, F1, F2, F4 and V11 have landed; D4's idle-drift
 easing note is superseded by the R5 glance saccades, V12 (theme redesign and
 Iranian-deity palettes) landed after the `v0.3.0` tag, and the Windows port
 (W1–W8) landed on 2026-12-22; the native cmd/PowerShell setup (W9) landed
@@ -301,7 +302,7 @@ landed on 2026-12-25.
 | M5 — polish and ship | A7, A9, E4, F1, F2, F4, V11, docs and README | Tag `v0.3.0`; autostart documented ✓ |
 | Platform — Windows port | W1–W8: window fallback, Qt logical pointer/window tracking with DPI, TCP control, Startup launcher, platform paths | Offscreen selfcheck covers both control endpoints and Windows startup; Linux/Wayland behaviour unchanged ✓ (2026-12-22) |
 | Platform — native Windows setup | W9–W10: cmd/PowerShell installer and launcher without MSYS2, minimal cairo runtime + PySide6, shared core with Qt/GTK backends, matching Python/.venv | Installer script, runtime discovery and backend selection covered by selfcheck; real Windows run still manual |
-| Later | A8, C5–C6, D5, D7, F3 | — |
+| Later | C5–C6, D7, F3; then D5 and A8 at the end | — |
 
 ## 11. How to verify
 

@@ -523,6 +523,9 @@ wakes — is included in this release.
       MSYS2 shell, minimal cairo runtime + PySide6 and matching Python/.venv
       setup (GTK 4 fallback optional via `--backend gtk`)
 - [ ] packaging (AUR)
+- [ ] deferred / lowest priority (parked at the end of the roadmap):
+  - [ ] D5 — `single` / `grid` eye compositions (`pair` stays the default)
+  - [ ] A8 — `screen = "all"`: independent pairs of eyes on every output
 
 ## License
 
