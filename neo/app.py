@@ -18,8 +18,8 @@ import cairo
 from . import APP_NAME
 from .config import Config, parse_size
 from .gtk import GLib, GLibUnix, Gdk, Gtk, Gtk4LayerShell
-from .monitors import (connector, monitor_list, monitor_at_point,
-                       monitor_by_name, same_monitor)
+from .monitors import (connector, follows_pointer, monitor_list,
+                       monitor_at_point, monitor_by_name, same_monitor)
 from .platform import IS_WINDOWS, platform_name
 from .power import POLL_MS
 from .runtime import AppBase
