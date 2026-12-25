@@ -377,6 +377,10 @@ class Panel(QWidget):
         pairs = (
             ("Blink", "blink"),
             ("Glance while still", "wander"),
+            ("Look at active window", "follow_window"),
+            ("Look at bar", "follow_bar"),
+            ("Privacy shield", "privacy_shield"),
+            ("Force eyes shut", "privacy_force"),
             ("Squint on click", "reactive"),
             ("Shadow", "shadow"),
             ("Click-through", "click_through"),
@@ -391,6 +395,13 @@ class Panel(QWidget):
         holder = QWidget()
         holder.setLayout(toggles)
         grid.addWidget(holder, row, 0, 1, 2)
+        row += 1
+        privacy_note = QLabel(
+            "Smart gaze reads the focused window on Linux/Hyprland; "
+            "privacy_apps and privacy_titles live in config.toml or ctl.")
+        privacy_note.setWordWrap(True)
+        privacy_note.setStyleSheet("color: #62786f; font-size: 11px;")
+        grid.addWidget(privacy_note, row, 0, 1, 2)
         row += 1
 
     # -- state -> widgets -------------------------------------------------- #

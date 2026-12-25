@@ -22,6 +22,23 @@ POSITIONS = ("top", "center", "bottom",
 MODES = ("overlay", "fullscreen", "window")
 BACKDROPS = ("glow", "black")
 
+# Privacy shield defaults: window classes of password managers and keyrings,
+# plus title markers browsers put on private/incognito windows.  Matching is a
+# case-insensitive substring check so a class like
+# ``org.keepassxc.KeePassXC`` matches ``keepassxc``.
+DEFAULT_SENSITIVE_APPS = (
+    "keepassxc", "keepass", "bitwarden", "1password", "protonpass",
+    "enpass", "dashlane", "lastpass", "seahorse", "gnome-keyring",
+    "kwallet", "kdewallet", "passwordsafe", "buttercup",
+)
+DEFAULT_PRIVATE_TITLES = (
+    "incognito", "inprivate", "private browsing", "private window",
+    "private mode", "private tab", "private session",
+    "navegación privada", "navigazione in incognito",
+    "fenêtre privée", "privates fenster",
+    "ناشناس", "مرور خصوصی", "پنجره خصوصی",
+)
+
 # A preset is a coherent bundle of look, placement and life values. It
 # deliberately leaves theme, accent, sclera, outline, monitor, fps, opacity
 # and reduced_motion alone: those are the user's own setup, not part of the
@@ -135,6 +152,20 @@ reduced_motion = false
 # Restrict to a monitor connector name (e.g. "HDMI-A-1"). Empty = follow the
 # pointer across outputs.
 monitor = ""
+
+# Smart gaze (Linux/Hyprland): while the pointer is still, glance at the
+# active window's title bar and the top bar; moving the pointer wins at once.
+follow_window = true
+follow_bar = true
+
+# Privacy shield (Linux/Hyprland): close the eyes while a sensitive app or a
+# browser's private/incognito window is focused.  Lists are case-insensitive
+# substrings; [] or "none" empties a list, "auto" restores the defaults.
+# privacy_force closes them by hand.
+privacy_shield = true
+privacy_force = false
+privacy_apps = @PRIVACY_APPS@
+privacy_titles = @PRIVACY_TITLES@
 '''.replace('mode = "overlay"', f'mode = "{DEFAULT_MODE}"')
 
 
@@ -164,6 +195,59 @@ class Config:
     interactive: bool = False
     reduced_motion: bool = False
     monitor: str = ""
+    follow_window: bool = True
+    follow_bar: bool = True
+    privacy_shield: bool = True
+    privacy_force: bool = False
+    privacy_apps: tuple[str, ...] = DEFAULT_SENSITIVE_APPS
+    privacy_titles: tuple[str, ...] = DEFAULT_PRIVATE_TITLES
+
+
+DEFAULT_PRIVACY_LISTS = {
+    "privacy_apps": DEFAULT_SENSITIVE_APPS,
+    "privacy_titles": DEFAULT_PRIVATE_TITLES,
+}
+
+
+def _coerce_string_list(field_name: str, value) -> tuple[str, ...]:
+    if isinstance(value, (list, tuple)):
+        raw_items = list(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        lowered = text.lower()
+        if lowered in ("auto", "default"):
+            return DEFAULT_PRIVACY_LISTS.get(field_name, ())
+        if not text or lowered in ("none", "off"):
+            return ()
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+            except ValueError as error:
+                raise ValueError(f"{field_name} must be a list of strings") from error
+            if not isinstance(parsed, list):
+                raise ValueError(f"{field_name} must be a list of strings")
+            raw_items = parsed
+        else:
+            raw_items = re.split(r"[,\n;]+", text)
+    else:
+        raise ValueError(f"{field_name} must be a list of strings")
+    items: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_items:
+        if not isinstance(raw, str):
+            raise ValueError(f"{field_name} must be a list of strings")
+        item = raw.strip()
+        if not item or len(item) > 200:
+            if len(item) > 200:
+                raise ValueError(f"{field_name} entries must be under 200 chars")
+            continue
+        key = item.casefold()
+        if key not in seen:
+            seen.add(key)
+            items.append(item)
+    if len(items) > 128:
+        raise ValueError(f"{field_name} supports at most 128 entries")
+    return tuple(items)
 
 
 def parse_size(value: str) -> tuple[int, int]:
@@ -235,8 +319,12 @@ def _coerce(field_name: str, value):
         return max(0, min(7200, int(value)))
     if field_name == "opacity":
         return max(0.05, min(1.0, float(value)))
+    if field_name in ("privacy_apps", "privacy_titles"):
+        return _coerce_string_list(field_name, value)
     if field_name in ("blink", "wander", "shadow", "click_through",
-                      "interactive", "reduced_motion", "reactive"):
+                      "interactive", "reduced_motion", "reactive",
+                      "follow_window", "follow_bar", "privacy_shield",
+                      "privacy_force"):
         if isinstance(value, str):
             return value.strip().lower() in ("1", "true", "yes", "on")
         return bool(value)
@@ -272,7 +360,17 @@ def _format_value(value) -> str:
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return str(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(json.dumps(str(item), ensure_ascii=False)
+                                for item in value) + "]"
     return json.dumps(str(value))
+
+
+CONFIG_TEMPLATE = (CONFIG_TEMPLATE
+                   .replace("@PRIVACY_APPS@",
+                            _format_value(DEFAULT_SENSITIVE_APPS))
+                   .replace("@PRIVACY_TITLES@",
+                            _format_value(DEFAULT_PRIVATE_TITLES)))
 
 
 def update_config_file(path: Path, updates: dict) -> None:

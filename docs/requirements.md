@@ -1,6 +1,6 @@
 # neo-eyes — Requirements
 
-**Document status:** shipped, v0.3.0 (M1–M5; includes the R1–R6 creature pass, the V12 theme pass and the Windows port)
+**Document status:** shipped, v0.3.0 (M1–M5; includes the R1–R6 creature pass, the V12 theme pass, the Windows port and the Linux smart gaze / privacy shield)
 **Baseline:** v0.1.0 (a single 1352-line `neo_eyes.py`); the program is now
 the `neo/` package with `neo_eyes.py` as its entry point (see README)
 **Owner:** @Vector88zr
@@ -72,9 +72,10 @@ Three promises, in order of importance:
 |----|-----|-------------|
 | B1 | P0 | Eyes track the pointer with frame-rate-independent easing; the current `LOOK_EASE` behaviour is the baseline. |
 | B2 | P0 | Iris travel stays inside the sclera at every window size, with a visible margin of at least 8 % of the eye height at full deflection. |
-| B3 | P1 | `follow_window = true` makes the gaze prefer the focused window's centre, falling back to the pointer when the pointer wins by a configurable margin. |
+| B3 | P1 | Smart gaze (Linux/Hyprland): `follow_window = true` glances at the focused window's title bar on focus change and, with `follow_bar`, alternates title-bar and bar glances while the pointer rests. The pointer stays primary and moving it wins immediately. (Windows keeps pointer-only gaze for now; supersedes the earlier prefer-window-centre sketch.) |
 | B4 | P1 | Saccades: when the target jumps more than 25 % of the window width, the gaze moves in one quick motion (≤ 120 ms) instead of a long sweep. |
 | B5 | P2 | Micro-saccades while idle: ±2 % involuntary drift, so the eyes never look frozen. |
+| B6 | P1 | Privacy shield (Linux/Hyprland): close both eyes completely and quickly while the focused window matches `privacy_apps` (sensitive app classes) or `privacy_titles` (private/incognito title markers), or while `privacy_force = true`. Suppress blink, wander, gaze, breath and bloom; hold briefly and reopen after the trigger clears. `ctl privacy on\|off\|auto` is the shortcut; `ctl status` reports the category without the window title. On Windows only manual `privacy_force` is active for now. |
 
 ### C. Expressiveness ("cute")
 
@@ -84,7 +85,7 @@ Three promises, in order of importance:
 | C2 | P0 | All expressions are rendered from a single parameter set (`openness`, `lid_curve`, `pupil`, `tilt`), so new expressions do not add new draw code paths. |
 | C3 | P1 | Drowsiness: after `sleep_after` seconds without pointer movement the lids fall to ~55 % and the pupils shrink; the first pointer movement wakes the eyes within 200 ms. |
 | C4 | P1 | Squint on interaction: a click anywhere in the same output makes the eyes squint briefly (≤ 250 ms) when `reactive = true`. |
-| C5 | P2 | Look-at-cursor-on-window: when `follow_window` is on, eyes glance at the active window's title bar on focus change. |
+| C5 | P2 | Look-at-cursor-on-window: when `follow_window` is on, eyes glance at the active window's title bar on focus change. Implemented for Linux/Hyprland together with B3; Windows automatic attention is deferred. |
 | C6 | P2 | Curious tilt: a small rotation of the eye pair when the pointer is far to one side. |
 
 ### D. Visual design and scaling
@@ -281,15 +282,17 @@ Already satisfied by v0.1.0: A4, B1, C1, D6 (checked by the scaling assertions
 in `--selfcheck`), N8 (partly), N9 (no sockets other than the Hyprland and
 control sockets).
 
-Deferred after `v0.3.0`: C5–C6 (title-bar glance and curious tilt), D7
-(blush and lashes) and F3 (AUR packaging). A8 (all outputs, `screen = "all"`)
-and D5 (`single`/`grid` compositions) are parked at the very end of the
-roadmap, after those. A7, E4, F1, F2, F4 and V11 have landed; D4's idle-drift
-easing note is superseded by the R5 glance saccades, V12 (theme redesign and
-Iranian-deity palettes) landed after the `v0.3.0` tag, and the Windows port
-(W1–W8) landed on 2026-12-22; the native cmd/PowerShell setup (W9) landed
-on 2026-12-23, and the Qt 6 Windows backend with the shared core (W10)
-landed on 2026-12-25.
+Deferred after `v0.3.0`: C6 (curious tilt), D7 (blush and lashes) and F3
+(AUR packaging). A8 (all outputs, `screen = "all"`) and D5 (`single`/`grid`
+compositions) are parked at the very end of the roadmap, after those. A7, E4,
+F1, F2, F4 and V11 have landed; D4's idle-drift easing note is superseded by
+the R5 glance saccades, V12 (theme redesign and Iranian-deity palettes)
+landed after the `v0.3.0` tag, and the Windows port (W1–W8) landed on
+2026-12-22; the native cmd/PowerShell setup (W9) landed on 2026-12-23, and
+the Qt 6 Windows backend with the shared core (W10) landed on 2026-12-25.
+Linux smart gaze (B3/C5) and the privacy shield (B6) landed on 2026-12-25;
+the Windows automatic attention/privacy provider is deliberately deferred, so
+Windows keeps pointer-only gaze and manual `privacy_force` for now.
 
 ## 10. Milestones
 
@@ -302,7 +305,8 @@ landed on 2026-12-25.
 | M5 — polish and ship | A7, A9, E4, F1, F2, F4, V11, docs and README | Tag `v0.3.0`; autostart documented ✓ |
 | Platform — Windows port | W1–W8: window fallback, Qt logical pointer/window tracking with DPI, TCP control, Startup launcher, platform paths | Offscreen selfcheck covers both control endpoints and Windows startup; Linux/Wayland behaviour unchanged ✓ (2026-12-22) |
 | Platform — native Windows setup | W9–W10: cmd/PowerShell installer and launcher without MSYS2, minimal cairo runtime + PySide6, shared core with Qt/GTK backends, matching Python/.venv | Installer script, runtime discovery and backend selection covered by selfcheck; real Windows run still manual |
-| Later | C5–C6, D7, F3; then D5 and A8 at the end | — |
+| Feature — Linux smart gaze + privacy | B3/C5/B6: Hyprland attention provider, config/ctl/panel/status, forced-shut lids, docs and selfcheck | Selfcheck covers parsing, matching, gaze targets, closure rendering and release hold ✓ (2026-12-25; Windows automatic detection deferred) |
+| Later | C6, D7, F3; then D5 and A8 at the end | — |
 
 ## 11. How to verify
 
@@ -321,6 +325,10 @@ landed on 2026-12-25.
   effective window mode), the Win32 helper fallbacks, `pythonw.exe` launcher
   selection, the Windows Startup install/remove round-trip and both control
   endpoint kinds (Unix socket and loopback TCP) inside temp directories.
+  It also checks the smart-gaze/privacy settings, Hyprland active-window,
+  bar and monitor reply parsing, privacy matching and own-window filtering,
+  focus/bar target selection, pointer override, complete forced-shut lid
+  rendering with no iris leak, the still closed floor and the release hold.
 - Measurement: `python3 tools/perf.py LABEL SECONDS -- <args>` (CPU, frames,
   PSS, startup, the app's own timers), `tools/frame_floor.py` for the GTK floor,
   and `ctl status` for the live counters; results and method are recorded in
@@ -473,3 +481,38 @@ Known Windows limitation: session-lock and DPMS pausing are Hyprland-only
 `fullscreen` remain Wayland layer-shell modes and are not available as
 borderless/transparent overlays on Windows; `window` and its F11 fullscreen
 are the supported presentation there.
+
+
+## 14. Smart gaze and privacy shield (Linux, 2026-12-25)
+
+This pass adds desktop awareness on top of pointer gaze without changing the
+shared renderer or the Windows default behaviour.
+
+| Key / surface | Behaviour |
+|---------------|-----------|
+| `follow_window` (default `true`) | On focus change, glance at the focused window's title bar for about 0.9 s; while the pointer rests, the title bar is one of the smart glance targets. Moving the pointer cancels the focus glance immediately. |
+| `follow_bar` (default `true`) | While the pointer rests, glance at the bar on the eyes' output (the nearest bar if several). Bar rectangles come from the monitor's `reserved` margin, falling back to `j/layers` geometry offset by each monitor's origin. |
+| `privacy_shield` (default `true`) | Enables automatic matching on Linux/Hyprland. |
+| `privacy_apps` | Case-insensitive substring patterns matched against the focused window's class and initial class. Defaults cover common password managers and keyrings (`keepassxc`, `bitwarden`, `1password`, `seahorse`, `kwallet`, ...). |
+| `privacy_titles` | Case-insensitive substring patterns matched against the focused window's title. Defaults include `incognito`, `inprivate`, `private window`, `private browsing`, plus a few localized variants. |
+| `privacy_force` / `ctl privacy on\|off\|auto` | Manual shut-eyes switch, active on every platform including Windows. `on` forces closed; `auto` returns to window-based matching. |
+| `ctl status` | Reports `privacy open`, `privacy disabled`, or `privacy closed (sensitive app\|private window\|manual)`, never the window title. |
+
+Implementation notes:
+
+- `neo/attention.py` polls `j/activewindow` every 0.25 s and monitor/bar
+  geometry every 5 s over the Hyprland command socket, with a throttled
+  `hyprctl` fallback and an inert `NullAttention` on Windows. neo-eyes' own
+  windows are ignored as focus/privacy targets.
+- Forced closure eases both lids to meet in roughly 0.2 s; at full closure
+  the iris/pupil are completely hidden. While held, blink, wander, gaze,
+  breathing, bloom and mood animation are frozen and the frame loop settles
+  to zero frames. Releasing waits 0.35 s before reopening.
+- Privacy matching is a useful heuristic, not a security boundary: a
+  mislabeled window class/title can miss or over-trigger. Users can tune both
+  lists in `config.toml`, through `ctl`, or restore defaults with `auto`.
+- Windows automatic attention/privacy detection is deliberately deferred;
+  the config keys parse there and `privacy_force` works manually.
+- `--selfcheck` covers config coercion and templates, Hyprland reply parsing,
+  privacy matching, bar/title-bar target selection, pointer override, forced
+  closure pixel equality and the release hold.

@@ -328,6 +328,10 @@ class Panel:
         pairs = (
             ("Blink", "blink"),
             ("Glance while still", "wander"),
+            ("Look at active window", "follow_window"),
+            ("Look at bar", "follow_bar"),
+            ("Privacy shield", "privacy_shield"),
+            ("Force eyes shut", "privacy_force"),
             ("Squint on click", "reactive"),
             ("Shadow", "shadow"),
             ("Click-through", "click_through"),
@@ -348,6 +352,14 @@ class Panel:
             toggles.attach(cell, index % 2, index // 2, 1, 1)
             self.widgets[key] = switch
         grid.attach(toggles, 0, row, 2, 1)
+        row += 1
+        privacy_note = Gtk.Label(
+            label="Smart gaze and privacy detection read the focused Hyprland "
+                  "window. Edit privacy_apps and privacy_titles in "
+                  "config.toml or with ctl.",
+            xalign=0.0, wrap=True, max_width_chars=42)
+        privacy_note.add_css_class("note")
+        grid.attach(privacy_note, 0, row, 2, 1)
         row += 1
 
     # -- state -> widgets -------------------------------------------------- #

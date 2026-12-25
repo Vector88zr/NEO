@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 
 from . import APP_NAME, VERSION
+from .attention import (is_own_window, make_attention, privacy_match,
+                        window_title_point)
 from .config import (Config, _coerce, apply_overrides, load_config,
                      preset_values, update_config_file)
 from .control import (HELP, listen_control, probe_control,
@@ -43,6 +45,9 @@ class AppBase:
         self.palette = build_palette(config)
         self.cursor = self._make_cursor()
         self.tracker = self._make_window_tracker()
+        self.attention = make_attention(APP_NAME)
+        self._attention_serial: int | None = None
+        self._privacy_kind = ""
         self.view = EyesView(config, self.palette, self.cursor, self.tracker,
                              demo)
         self.duration = duration
@@ -159,6 +164,37 @@ class AppBase:
         self._quitting = True
         self._stop_loop()
 
+    # -- attention / privacy ----------------------------------------------- #
+
+    def _update_attention(self, now: float, poll: bool = True) -> bool:
+        """Feed the view with the focused window, bar and privacy state."""
+        changed = self.attention.poll(now) if poll else False
+        active = self.attention.active
+        own = is_own_window(active, APP_NAME)
+        visible = None if own else active
+        target = window_title_point(visible) if visible is not None else None
+        if self.view.focus_target != target:
+            self.view.focus_target = target
+            changed = True
+        bars = list(self.attention.bars)
+        if self.view.bar_rects != bars:
+            self.view.bar_rects = bars
+            changed = True
+        kind = privacy_match(visible, self.config)
+        if (kind or "") != self._privacy_kind:
+            self._privacy_kind = kind or ""
+            self.view.set_privacy(kind is not None, kind or "", now)
+            changed = True
+        serial = self.attention.serial
+        if serial != self._attention_serial:
+            first = self._attention_serial is None
+            self._attention_serial = serial
+            if (not first and target is not None
+                    and self.config.follow_window):
+                self.view.notify_focus_changed(now, target)
+                changed = True
+        return changed
+
     # -- animation --------------------------------------------------------- #
 
     def _advance(self, now: float) -> bool:
@@ -174,13 +210,15 @@ class AppBase:
         dt = 0.0 if self._last_update == 0.0 else min(0.12, now - self._last_update)
         self._last_update = now
         tick_start = time.perf_counter()
+        attention_changed = self._update_attention(now)
         active = self.view.tick(now, dt)
         tick_cost = (time.perf_counter() - tick_start) * 1000.0
         self.tick_ms = (tick_cost if not self.tick_ms
                         else self.tick_ms * 0.9 + tick_cost * 0.1)
-        if self.view.blinking:
+        if attention_changed or self.view.blinking:
             # Keep the clock alive: an unchanged instant at the start of a
-            # blink must not drop us back to the 100 ms idle poll.
+            # blink must not drop us back to the 100 ms idle poll, and a
+            # focus change or privacy match must paint immediately.
             active = True
         if self._follow_pointer_monitor(now):
             active = True
@@ -242,6 +280,11 @@ class AppBase:
         self.config = config
         self.view.config = config
         self._sync_view_mode()
+        if self._update_attention(time.monotonic(), poll=False):
+            try:
+                self._request_redraw()
+            except (AttributeError, NotImplementedError):
+                pass
 
         if (config.theme, config.accent, config.sclera, config.outline) != (
             old.theme, old.accent, old.sclera, old.outline
@@ -374,13 +417,28 @@ class AppBase:
                 return f"error: {error}"
             self._set_many(values)
             return f"preset = {arguments[0].lower()} ({len(values)} settings)"
+        if command == "privacy":
+            if not arguments:
+                state = ("forced closed" if self.config.privacy_force
+                         else "auto")
+                return f"privacy = {state}"
+            word = arguments[0].strip().lower()
+            if word in ("on", "force", "forced", "closed", "close"):
+                self._set("privacy_force", True)
+                return "privacy = forced closed"
+            if word in ("off", "auto", "release", "open"):
+                self._set("privacy_force", False)
+                return "privacy = auto"
+            return "error: privacy must be on, off or auto"
 
         if command in ("theme", "accent", "sclera", "outline", "size",
                        "eye_ratio", "spread", "pupil", "max_eye",
                        "position", "margin", "fps", "opacity", "blink",
                        "wander", "shadow", "click_through", "mode",
                        "backdrop", "interactive", "reduced_motion",
-                       "sleep_after", "reactive", "monitor"):
+                       "sleep_after", "reactive", "monitor",
+                       "follow_window", "follow_bar", "privacy_shield",
+                       "privacy_force", "privacy_apps", "privacy_titles"):
             if not arguments:
                 return f"error: {command} needs a value"
             raw = " ".join(arguments)
@@ -391,7 +449,12 @@ class AppBase:
             self._set(command, value)
             if command == "mode":
                 return self._mode_reply(str(value))
-            shown = ("on" if value else "off") if isinstance(value, bool) else value
+            if isinstance(value, bool):
+                shown = "on" if value else "off"
+            elif isinstance(value, (list, tuple)):
+                shown = ", ".join(value) if value else "none"
+            else:
+                shown = value
             return f"{command} = {shown if shown != '' else 'auto'}"
 
         return f"error: unknown command {command!r} (try 'help')"
@@ -417,6 +480,15 @@ class AppBase:
         pointer = self.view.pointer
         render = (f"paused ({self._paused_reason})"
                   if self._paused_reason else "active")
+        privacy_labels = {
+            "manual": "closed (manual)",
+            "app": "closed (sensitive app)",
+            "title": "closed (private window)",
+        }
+        if self._privacy_kind:
+            privacy = privacy_labels.get(self._privacy_kind, "closed")
+        else:
+            privacy = "open" if config.privacy_shield else "disabled"
         watched = self._watched_monitor()
         mode = self._mode
         mode_note = (f" (configured {config.mode}; layer-shell unavailable)"
@@ -436,6 +508,9 @@ class AppBase:
             f"mode      {mode} (interactive {'on' if config.interactive else 'off'}"
             f", surface {width}x{height})" + fullscreen + mode_note,
             f"render    {render}",
+            f"gaze      follow_window {'on' if config.follow_window else 'off'}, "
+            f"follow_bar {'on' if config.follow_bar else 'off'}",
+            f"privacy   {privacy}",
             f"backdrop  {config.backdrop}",
             f"shape     eye_ratio {config.eye_ratio:g}  spread {config.spread:g}  "
             f"pupil {config.pupil:g}  max_eye {config.max_eye or 'none'}",

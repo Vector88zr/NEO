@@ -78,6 +78,24 @@ def build_parser() -> argparse.ArgumentParser:
                         help="seconds of stillness before dozing (0 = never)")
     parser.add_argument("--reactive", action=argparse.BooleanOptionalAction,
                         default=None, help="squint when the eyes are clicked")
+    parser.add_argument("--follow-window", dest="follow_window",
+                        action=argparse.BooleanOptionalAction, default=None,
+                        help="glance at the active window's title bar")
+    parser.add_argument("--follow-bar", dest="follow_bar",
+                        action=argparse.BooleanOptionalAction, default=None,
+                        help="glance at the top bar when the pointer rests")
+    parser.add_argument("--privacy-shield", dest="privacy_shield",
+                        action=argparse.BooleanOptionalAction, default=None,
+                        help="close the eyes for sensitive/private windows")
+    parser.add_argument("--privacy-force", dest="privacy_force",
+                        action=argparse.BooleanOptionalAction, default=None,
+                        help="manually force the eyes shut")
+    parser.add_argument("--privacy-apps",
+                        help="comma-separated sensitive window classes "
+                             "(none clears, auto = defaults)")
+    parser.add_argument("--privacy-titles",
+                        help="comma-separated private-window title markers "
+                             "(none clears, auto = defaults)")
     parser.add_argument("--click-through", action=argparse.BooleanOptionalAction,
                         default=None, dest="click_through")
     parser.add_argument("--init-config", action="store_true",
@@ -147,7 +165,9 @@ def main(argv: list[str]) -> int:
                 "spread", "pupil", "max_eye", "position", "margin", "fps",
                 "opacity", "monitor", "blink", "wander", "shadow",
                 "click_through", "mode", "backdrop", "interactive",
-                "reduced_motion", "sleep_after", "reactive"):
+                "reduced_motion", "sleep_after", "reactive",
+                "follow_window", "follow_bar", "privacy_shield",
+                "privacy_force", "privacy_apps", "privacy_titles"):
         value = getattr(arguments, key)
         if value is None:
             continue

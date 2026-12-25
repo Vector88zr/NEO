@@ -37,6 +37,10 @@ class EyesView(RenderMixin):
     GLOW_FALL = 1.7       # 1/s, and leaves slowly, like an afterimage
     GLOW_HOLD = 0.22      # s the bloom stays at full before it decays
     BREATH_BLOOM = 0.18   # how much of the bloom a breath carries
+    PRIVACY_CLOSE = 28.0  # 1/s, forced shut: quick, like a flinch
+    PRIVACY_OPEN = 11.0   # 1/s, reopening after the shield clears
+    PRIVACY_HOLD = 0.35   # s to stay shut after leaving a sensitive window
+    FOCUS_GLANCE = 0.9    # s to glance at a newly focused window's title bar
 
     def __init__(self, config: Config, palette: Palette, cursor: HyprCursor,
                  tracker: WindowTracker, demo: bool = False) -> None:
@@ -73,6 +77,20 @@ class EyesView(RenderMixin):
         self.sleeping = False
         self._saccade_until = 0.0
         self._last_targets: list[tuple[float, float]] = []
+
+        # Smart gaze and privacy shield (fed by neo.attention).  The preview
+        # leaves these at rest, so it keeps the pointer-only stand-in.
+        self.focus_target: tuple[float, float] | None = None
+        self.bar_rects: list[tuple[float, float, float, float]] = []
+        self.forced_closed = False
+        self.privacy = 0.0
+        self.privacy_reason = ""
+        self._privacy_hold_until = 0.0
+        self._focus_glance_until = 0.0
+        self._focus_glance_point: tuple[float, float] | None = None
+        self._focus_glance_pointer: tuple[float, float] | None = None
+        self._glance_point: tuple[float, float] | None = None
+        self._smart_turn = 0
 
         self._pointer: tuple[float, float] | None = None
         self._last_move = time.monotonic()
@@ -173,21 +191,27 @@ class EyesView(RenderMixin):
         """
         droop = min(max(self.lid, 0.0), 0.9)
         squint = min(max(self.squint_level, 0.0), 1.0)
+        forced = min(max(self.privacy, 0.0), 1.0)
         poses = []
         for index, openness in enumerate(self.openness_eyes):
             blink = 1.0 - openness
             # The upper lid does most of the work, as a real blink does; the
-            # lower one only follows late. A doze and a squint close both.
-            upper = min(1.0, blink ** 0.80 + 1.00 * droop + 0.58 * squint)
-            lower = min(1.0, blink ** 2.40 + 0.70 * droop + 0.34 * squint)
+            # lower one only follows late. A doze and a squint close both;
+            # the privacy shield adds the same amount to both lids, so at 1
+            # they meet exactly and nothing of the iris can show.
+            upper = min(1.0, blink ** 0.80 + 1.00 * droop
+                        + 0.58 * squint + forced)
+            lower = min(1.0, blink ** 2.40 + 0.70 * droop
+                        + 0.34 * squint + forced)
             # A squint slopes inwards, towards the nose, like a sly smile.
-            tilt = (0.10 if index == 0 else -0.10) * squint
+            tilt = (0.10 if index == 0 else -0.10) * squint * (1.0 - forced)
             poses.append(Lid(upper, lower, tilt))
         return poses[0], poses[1]
 
     def squint(self) -> None:
         """C4: a short squint; only when interactive clicks can reach us."""
-        if self.config.reactive and not self.config.reduced_motion:
+        if (self.config.reactive and not self.config.reduced_motion
+                and not self.forced_closed and self.privacy <= 0.0):
             self.squint_level = 1.0
             self.spark()
 
@@ -202,8 +226,16 @@ class EyesView(RenderMixin):
     # -- state ------------------------------------------------------------- #
 
     def _origin(self) -> tuple[float, float]:
+        """Global coordinate of the design origin (0,0) for gaze math.
+
+        The surface rectangle is global, but in fullscreen the design is the
+        whole output and the surface is a cut centred on it, drawn translated
+        by ``-self.origin``; subtract that cut offset so shape coordinates
+        (which stay in the design space) land at their real desktop point.
+        """
         if self.tracker.rect:
-            return self.tracker.rect[0], self.tracker.rect[1]
+            return (self.tracker.rect[0] - self.origin[0],
+                    self.tracker.rect[1] - self.origin[1])
         return 0.0, 0.0
 
     @property
@@ -222,7 +254,7 @@ class EyesView(RenderMixin):
         # a handful of steps, so it needs no throttle of its own (R5).
         return (self._blink_start >= 0.0 or self.openness < 0.995
                 or self.lid > 0.01 or self.squint_level > 0.01
-                or self.pupil_scale < 0.99)
+                or self.pupil_scale < 0.99 or self.privacy > 0.0)
 
     @property
     def idle(self) -> float:
@@ -236,19 +268,95 @@ class EyesView(RenderMixin):
         costs half: this keeps an idle overlay near the N1 budget.
         """
         return (self.config.wander and not self.sleeping
+                and not self.forced_closed and self.privacy <= 0.0
                 and self.idle > self.IDLE_AFTER)
 
-    def _gaze(self, cx: float, cy: float, ry: float) -> tuple[float, float]:
-        if self._pointer is None:
+    def _gaze_to(self, point: tuple[float, float] | None,
+                 cx: float, cy: float, ry: float) -> tuple[float, float]:
+        if point is None:
             return 0.0, 0.0
         origin_x, origin_y = self._origin()
-        dx = self._pointer[0] - (origin_x + cx)
-        dy = self._pointer[1] - (origin_y + cy)
+        dx = point[0] - (origin_x + cx)
+        dy = point[1] - (origin_y + cy)
         distance = math.hypot(dx, dy)
         if distance < 0.5:
             return 0.0, 0.0
         reach = gaze_reach(ry) * distance / (distance + 160.0)
         return dx / distance * reach, dy / distance * reach
+
+    def _gaze(self, cx: float, cy: float, ry: float) -> tuple[float, float]:
+        return self._gaze_to(self._pointer, cx, cy, ry)
+
+    def _bar_target(self) -> tuple[float, float] | None:
+        """The point on the bar closest to the eyes, on their own output."""
+        if not self.bar_rects:
+            return None
+        origin_x, origin_y = self._origin()
+        eye_x = origin_x + self.width / 2.0
+        eye_y = origin_y + self.height / 2.0
+        spanning = [rect for rect in self.bar_rects
+                    if rect[0] <= eye_x <= rect[0] + rect[2]]
+        pool = spanning or self.bar_rects
+        rect = min(
+            pool,
+            key=lambda item: math.hypot(
+                item[0] + item[2] / 2.0 - eye_x,
+                item[1] + item[3] / 2.0 - eye_y,
+            ),
+        )
+        x = min(max(eye_x, rect[0]), rect[0] + rect[2])
+        return x, rect[1] + rect[3] / 2.0
+
+    def _smart_targets(self) -> list[tuple[str, tuple[float, float]]]:
+        targets: list[tuple[str, tuple[float, float]]] = []
+        if self.config.follow_window and self.focus_target is not None:
+            targets.append(("window", self.focus_target))
+        if self.config.follow_bar:
+            bar = self._bar_target()
+            if bar is not None:
+                targets.append(("bar", bar))
+        return targets
+
+    def set_privacy(self, closed: bool, reason: str,
+                    now: float) -> None:
+        """Force the eyes shut (or release them) for the privacy shield."""
+        reason = reason or ""
+        if closed:
+            self.privacy_reason = reason
+            self._privacy_hold_until = 0.0
+            if not self.forced_closed:
+                self.forced_closed = True
+                self._blink_start = -1.0
+                self.openness_eyes = [1.0, 1.0]
+                self.openness = 1.0
+                self.squint_level = 0.0
+                self._glance_point = None
+                self._wander_until = 0.0
+                self._wander_dir = (0.0, 0.0)
+                self._glancing = False
+                self._focus_glance_until = 0.0
+        else:
+            if self.forced_closed:
+                self.forced_closed = False
+                self._privacy_hold_until = now + self.PRIVACY_HOLD
+                self._last_move = max(self._last_move, now)
+                self._next_blink = max(self._next_blink, now + 2.0)
+            self.privacy_reason = ""
+
+    def notify_focus_changed(self, now: float,
+                             point: tuple[float, float] | None) -> None:
+        """Glance at a newly focused window's title bar for a moment."""
+        if (point is None or self.forced_closed or self.privacy > 0.0
+                or now < self._privacy_hold_until):
+            return
+        self._focus_glance_point = point
+        self._focus_glance_until = now + self.FOCUS_GLANCE
+        self._focus_glance_pointer = self._pointer
+        self._saccade_until = now + self.SACCADE_TIME
+        self._wander_until = 0.0
+        self._wander_dir = (0.0, 0.0)
+        self._glancing = False
+        self._glance_point = None
 
     @staticmethod
     def _openness_at(elapsed: float, close: float,
@@ -263,6 +371,14 @@ class EyesView(RenderMixin):
         return None
 
     def _update_blink(self, now: float) -> float:
+        privacy_held = (self.forced_closed or self.privacy > 0.0
+                        or now < self._privacy_hold_until)
+        if privacy_held:
+            self.openness_eyes = [1.0, 1.0]
+            self.openness = 1.0
+            self._blink_start = -1.0
+            self._next_blink = max(self._next_blink, now + 1.5)
+            return self.openness
         if not self.config.blink or self.config.reduced_motion:
             self.openness_eyes = [1.0, 1.0]
             self.openness = 1.0
@@ -327,7 +443,8 @@ class EyesView(RenderMixin):
         self._poll_pointer(now)
         before = (self.openness, self.look[0], self.look[1],
                   self.lid, self.pupil_scale, self.squint_level,
-                  self.breath, self.glow)
+                  self.breath, self.glow, self.privacy)
+        self._update_privacy(now, dt)
         self._update_blink(now)
         self._update_mood(now, dt)
         self._update_breath(now)
@@ -338,16 +455,49 @@ class EyesView(RenderMixin):
 
         eyes = self.shapes()
         idle = now - self._last_move > self.IDLE_AFTER
-        if self.config.wander and idle and not self.sleeping:
-            targets = self._glance(eyes, now)
+        if self.forced_closed or self.privacy > 0.001:
+            # Shut by the privacy shield: hold the gaze still and draw no
+            # frames once the lids have met.
+            targets = [tuple(self.look[0]), tuple(self.look[1])]
         else:
-            # The pointer owns the gaze: drop any glance and start a fresh
-            # one as soon as it falls still again.
-            self._wander_until = 0.0
-            self._wander_dir = (0.0, 0.0)
-            self._glancing = False
-            targets = [self._gaze(shape.cx, shape.cy, shape.ry)
-                       for shape in eyes]
+            focus_glance = (
+                self.config.follow_window
+                and self._focus_glance_until > now
+                and self._focus_glance_point is not None
+            )
+            if focus_glance:
+                pointer = self._pointer
+                previous = self._focus_glance_pointer
+                if pointer is None or previous is None:
+                    moved_pointer = pointer != previous
+                else:
+                    moved_pointer = (abs(pointer[0] - previous[0]) > 1.0
+                                     or abs(pointer[1] - previous[1]) > 1.0)
+                if moved_pointer:
+                    self._focus_glance_until = 0.0
+                    self._focus_glance_point = None
+                    self._focus_glance_pointer = None
+                    focus_glance = False
+            if focus_glance:
+                self._wander_until = 0.0
+                self._wander_dir = (0.0, 0.0)
+                self._glancing = False
+                self._glance_point = None
+                point = self._focus_glance_point
+                targets = [self._gaze_to(point, shape.cx, shape.cy, shape.ry)
+                           for shape in eyes]
+            elif (idle and not self.sleeping
+                  and (self.config.wander or self._smart_targets())):
+                targets = self._glance(eyes, now)
+            else:
+                # The pointer owns the gaze: drop any glance and start a
+                # fresh one as soon as it falls still again.
+                self._wander_until = 0.0
+                self._wander_dir = (0.0, 0.0)
+                self._glancing = False
+                self._glance_point = None
+                targets = [self._gaze(shape.cx, shape.cy, shape.ry)
+                           for shape in eyes]
 
         # A jump bigger than a quarter of the surface is a saccade (B4).
         if len(self._last_targets) == len(targets):
@@ -370,15 +520,35 @@ class EyesView(RenderMixin):
 
         for current, previous in zip(
             (self.openness, self.lid, self.pupil_scale, self.squint_level,
-             self.breath, self.glow),
-            (before[0], before[3], before[4], before[5], before[6], before[7]),
+             self.breath, self.glow, self.privacy),
+            (before[0], before[3], before[4], before[5], before[6], before[7],
+             before[8]),
         ):
             if abs(current - previous) > 0.002:
                 moved = True
         return moved
 
+    def _update_privacy(self, now: float, dt: float) -> None:
+        """Ease the forced closure; stay fully shut for a short release lag."""
+        target = 1.0 if (self.forced_closed
+                         or now < self._privacy_hold_until) else 0.0
+        if target == self.privacy:
+            return
+        rate = self.PRIVACY_CLOSE if target > self.privacy else self.PRIVACY_OPEN
+        self.privacy += (target - self.privacy) * (1.0 - math.exp(-dt * rate))
+        if abs(target - self.privacy) < 0.004:
+            self.privacy = target
+        elif target == 1.0 and self.privacy > 0.995:
+            self.privacy = 1.0
+        elif target == 0.0 and self.privacy < 0.005:
+            self.privacy = 0.0
+
     def _update_mood(self, now: float, dt: float) -> None:
         """Doze off after sleep_after seconds of stillness, wake up quickly."""
+        if (self.forced_closed or self.privacy > 0.0
+                or now < self._privacy_hold_until):
+            # Hold the mood pose still while the shield is shut.
+            return
         was_sleeping = self.sleeping
         self.sleeping = (
             self.config.sleep_after > 0
@@ -411,18 +581,31 @@ class EyesView(RenderMixin):
             if self._glancing:
                 # The look ends: settle back to centre and rest for a while.
                 self._wander_dir = (0.0, 0.0)
+                self._glance_point = None
                 self._wander_until = now + random.uniform(2.5, 4.5)
                 self._glancing = False
             else:
-                angle = random.uniform(0.0, math.tau)
-                reach = random.uniform(0.45, 1.0)
-                self._wander_dir = (math.cos(angle) * reach,
-                                    math.sin(angle) * reach)
-                self._wander_until = now + random.uniform(0.6, 1.3)
+                smart = self._smart_targets()
+                if smart:
+                    _kind, point = smart[self._smart_turn % len(smart)]
+                    self._smart_turn += 1
+                    self._glance_point = point
+                    self._wander_dir = (0.0, 0.0)
+                else:
+                    self._glance_point = None
+                    angle = random.uniform(0.0, math.tau)
+                    reach = random.uniform(0.45, 1.0)
+                    self._wander_dir = (math.cos(angle) * reach,
+                                        math.sin(angle) * reach)
+                self._wander_until = now + random.uniform(0.8, 1.4)
                 self._glancing = True
             # A glance is a saccade, not a sweep: it snaps over a few frames,
             # which is both what an eye does and what keeps the idle cheap.
             self._saccade_until = now + self.SACCADE_TIME
+        if self._glance_point is not None:
+            point = self._glance_point
+            return [self._gaze_to(point, shape.cx, shape.cy, shape.ry)
+                    for shape in eyes]
         targets = []
         for shape in eyes:
             limit = gaze_reach(shape.ry)
@@ -438,7 +621,9 @@ class EyesView(RenderMixin):
         A dozing creature holds its breath pose flat instead, which is what
         keeps the dozing floor at zero frames.
         """
-        if self.config.reduced_motion or self.sleeping:
+        if (self.config.reduced_motion or self.sleeping
+                or self.forced_closed or self.privacy > 0.0
+                or now < self._privacy_hold_until):
             self.breath = 0.0
             self._breath_start = -1.0
             return
@@ -460,7 +645,8 @@ class EyesView(RenderMixin):
 
     def _update_glow(self, now: float, dt: float) -> None:
         """The bloom around the eye: up quickly, a short hold, then a settle."""
-        if self.config.reduced_motion:
+        if (self.config.reduced_motion or self.forced_closed
+                or self.privacy > 0.0):
             self.glow = 0.0
             self._glow_value = 0.0
             return

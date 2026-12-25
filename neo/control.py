@@ -43,6 +43,15 @@ HELP = f"""commands:
   opacity <0..1>
   blink <on|off>
   wander <on|off>         look around while the pointer is still
+  follow_window <on|off>  glance at the active window's title bar (Linux)
+  follow_bar <on|off>     glance at the top bar when the pointer rests (Linux)
+  privacy_shield <on|off> close the eyes for sensitive/private windows (Linux)
+  privacy_apps <list|none|auto>  window classes that close the eyes
+                            (comma-separated; none clears, auto = defaults)
+  privacy_titles <list|none|auto>  private-window title markers
+                            (comma-separated; none clears, auto = defaults)
+  privacy_force <on|off>  manually force the eyes shut
+  privacy <on|off|auto>   shortcut for privacy_force (auto = window-based)
   shadow <on|off>
   sleep_after <seconds|0>  fall drowsy after this much stillness (0 = never)
   reactive <on|off>       squint when the eyes are clicked

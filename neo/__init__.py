@@ -17,6 +17,7 @@ GTK 4 as an optional fallback.  The package is split by concern:
     platform    platform facts: default mode, paths, launcher, capabilities
     windows     Win32 pointer/window/DPI and cairo/GTK runtime discovery (ctypes)
     power       pause rendering while the session is locked or output is off
+    attention   focused window, bar geometry and privacy shield (Linux)
     view        state, gaze, blinking and the frame tick
     render      the painting, the sprite caches and the lids
     scene       the window-mode stage

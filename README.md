@@ -12,6 +12,16 @@ cairo renderer.
 ## Features
 
 - **Follows the pointer** with smooth, frame-rate independent easing
+- **Smart gaze** (Linux/Hyprland): while the pointer rests it glances at the
+  focused window's title bar and the top bar (`follow_window`, `follow_bar`);
+  a focus change gives the new title bar a quick look, and moving the pointer
+  takes over at once
+- **Privacy shield** (Linux/Hyprland): when a sensitive app (password
+  manager, keyring) or a private/incognito browser window is focused, the
+  eyes snap shut, stay still, and reopen shortly after focus leaves
+  (`privacy_shield`, `privacy_apps`, `privacy_titles`). `ctl privacy on|off|auto`
+  forces them shut by hand everywhere, including Windows; automatic
+  window-based detection is Linux/Hyprland-only for now
 - **Follows across monitors**: with `monitor` empty, overlay and fullscreen
   move to whichever output the pointer enters; set a connector name (for
   example `monitor = "HDMI-A-1"`) to pin the pair to one output
@@ -224,6 +234,14 @@ interactive = false
 reduced_motion = false
 sleep_after = 60
 reactive = true
+follow_window = true      # glance at the focused window's title bar (Linux)
+follow_bar = true         # glance at the top bar when the pointer rests (Linux)
+privacy_shield = true     # close the eyes for sensitive/private windows (Linux)
+privacy_force = false     # manually force the eyes shut (all platforms)
+privacy_apps = ["keepassxc", "bitwarden", "1password"]  # sensitive window classes
+privacy_titles = ["incognito", "inprivate", "private window"]  # private markers
+# config.toml starts with the full built-in lists; "auto" in ctl restores
+# them, while "none" or [] empties a list
 ```
 
 or use the control socket:
@@ -250,6 +268,12 @@ python3 neo_eyes.py ctl window        # normal app window with the stage
 python3 neo_eyes.py ctl backdrop black
 python3 neo_eyes.py ctl interactive on
 python3 neo_eyes.py ctl sleep_after 0   # never doze off
+python3 neo_eyes.py ctl privacy on       # force the eyes shut now
+python3 neo_eyes.py ctl privacy auto     # return to window-based privacy
+python3 neo_eyes.py ctl follow_window off
+python3 neo_eyes.py ctl follow_bar off
+python3 neo_eyes.py ctl privacy_apps keepassxc,bitwarden
+python3 neo_eyes.py ctl privacy_titles incognito,inprivate
 python3 neo_eyes.py ctl quit
 ```
 
@@ -272,6 +296,20 @@ window is a normal client (Hyprland tiles it unless you float it), and
 `neo_eyes.py ctl help` lists every command. A preset changes size, shape,
 placement, mode and the life toggles together; it leaves theme, accent,
 sclera, outline, monitor, fps, opacity and reduced_motion alone.
+
+Smart gaze and privacy use the focused window reported by Hyprland's command
+socket (`j/activewindow`, `j/monitors`, `j/layers`). `privacy_apps` matches
+window classes and `privacy_titles` matches title text, both as
+case-insensitive substrings; `ctl privacy_apps` and `ctl privacy_titles` take
+comma-separated values, `none` empties a list and `auto` restores the
+built-in defaults. The shield is a convenience heuristic, not a security
+boundary: it closes the eyes whenever the focused window looks sensitive,
+holds the pose still, and reopens after a short grace period when it clears.
+`ctl status` reports `privacy open`, `disabled`, or `closed (sensitive app)`
+/ `closed (private window)` / `closed (manual)` without printing the window
+title. On Windows the same config keys and `privacy_force` work, but
+automatic window detection and bar gaze are deferred, so the eyes keep
+following the pointer only.
 
 The control channel is an `AF_UNIX` socket under `$XDG_RUNTIME_DIR/neo-eyes`
 on Linux. On Windows the app binds a loopback TCP port on `127.0.0.1` and
@@ -362,6 +400,7 @@ neo/
   platform.py     platform facts: default mode, paths, launcher, capabilities
   windows.py      Win32 pointer/window/DPI, cairo and GTK runtime discovery
   power.py        the lock / DPMS pause watcher (F2, Linux/Hyprland)
+  attention.py    focused window, bar geometry and privacy matching (Linux)
   selfcheck.py    the offscreen invariants (`--selfcheck`)
   hyprland.py     Hyprland pointer/window and platform backend selection
   expression.py   the lid pose shared by blink, doze and squint
@@ -409,6 +448,17 @@ measurements in [docs/performance.md](docs/performance.md).
   missing compositor state fails open so the eyes keep rendering.
 - The pointer position is read from the Hyprland command socket on Linux. At
   rest the sampling rate drops to 10 Hz; a moving pointer is sampled at `fps`.
+- **Smart gaze and privacy** read Hyprland's focused window and monitor
+  geometry over the command socket at a low rate (active window every 0.25 s,
+  bar geometry every 5 s, falling back to `hyprctl` if the socket is
+  unavailable). A focus change glances at the new window's title bar for a
+  moment; while the pointer rests, glances alternate between the title bar
+  and the bar (using the monitor's reserved margin, with layer geometry as
+  fallback). If the window class or title matches the privacy lists, or
+  `privacy_force` is on, both lids ease shut in about 0.2 s, the iris is
+  completely hidden, blink/wander/breath/bloom are held still, and after the
+  trigger clears they wait 0.35 s before reopening. Matching never runs on
+  the pointer or exits, and the status line only names the category.
 - **Platforms**: `neo/platform.py` chooses the default mode, config and
   runtime paths, and the background launcher (`pythonw.exe` on Windows);
   `neo/gtk.py` treats gtk4-layer-shell and GLibUnix as optional. The shared
@@ -522,6 +572,10 @@ wakes — is included in this release.
 - [x] native Windows setup: `install_windows.cmd` / `neo_eyes.cmd` with no
       MSYS2 shell, minimal cairo runtime + PySide6 and matching Python/.venv
       setup (GTK 4 fallback optional via `--backend gtk`)
+- [x] Linux smart gaze (active window title bar and bar) and privacy shield
+      for sensitive apps and private/incognito windows, with manual
+      `ctl privacy` on every platform (automatic detection on Windows is
+      deferred)
 - [ ] packaging (AUR)
 - [ ] deferred / lowest priority (parked at the end of the roadmap):
   - [ ] D5 — `single` / `grid` eye compositions (`pair` stays the default)

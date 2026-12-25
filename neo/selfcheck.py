@@ -16,6 +16,9 @@ import cairo
 
 from . import APP_NAME, autostart, control as control_module
 from . import platform as platform_module
+from .attention import (ActiveWindow, bar_rects_from_monitors,
+                        is_own_window, parse_activewindow, parse_bar_rects,
+                        privacy_match, window_title_point)
 from .colour import parse_hex
 from .config import (CONFIG_TEMPLATE, MODES, POSITIONS, PRESETS, Config,
                      _coerce, load_config, parse_size, preset_values)
@@ -27,6 +30,7 @@ from .monitors import (connector, follows_pointer, geometry_contains,
 from .palette import BUILTIN_THEMES, THEME_NAMES, build_palette
 from .power import (REASON_LOCKED, REASON_OUTPUT_OFF, pause_reason,
                     parse_locked)
+from .runtime import AppBase
 from .view import EyesView
 
 # --------------------------------------------------------------------------- #
@@ -211,6 +215,39 @@ def selfcheck(stream=sys.stdout) -> int:
     check(preset_values(" CUTE ") == PRESETS["cute"],
           "preset names are not case-insensitive")
 
+    # Smart gaze and privacy shield settings: booleans and string lists.
+    check(_coerce("follow_window", "off") is False
+          and _coerce("follow_bar", "yes") is True
+          and _coerce("privacy_shield", "off") is False
+          and _coerce("privacy_force", "on") is True,
+          "config: smart-gaze/privacy booleans did not coerce")
+    check(_coerce("privacy_apps", ["KeepassXC", "bitwarden", "keepassxc"])
+          == ("KeepassXC", "bitwarden")
+          and _coerce("privacy_titles", "incognito, Private Window; incognito")
+          == ("incognito", "Private Window")
+          and _coerce("privacy_titles", '["private tab", "inprivate"]')
+          == ("private tab", "inprivate")
+          and _coerce("privacy_apps", "none") == ()
+          and _coerce("privacy_titles", "") == ()
+          and _coerce("privacy_apps", "auto") == Config().privacy_apps
+          and _coerce("privacy_titles", "default") == Config().privacy_titles,
+          "config: privacy string lists did not coerce")
+    for key, value in (("privacy_apps", ["ok", {"bad": 1}]),
+                       ("privacy_titles", 12),
+                       ("privacy_apps", '["ok", 3]')):
+        try:
+            _coerce(key, value)
+            check(False, f"config: {key} = {value!r} was accepted")
+        except ValueError:
+            pass
+    check("follow_window = true" in CONFIG_TEMPLATE
+          and "follow_bar = true" in CONFIG_TEMPLATE
+          and "privacy_shield = true" in CONFIG_TEMPLATE
+          and "privacy_force = false" in CONFIG_TEMPLATE
+          and 'privacy_apps = ["keepassxc"' in CONFIG_TEMPLATE
+          and 'privacy_titles = ["incognito"' in CONFIG_TEMPLATE,
+          "config: the template is missing the smart-gaze/privacy keys")
+
     # F1: on Linux autostart installs both hooks, leaves other lines
     # alone, is idempotent, and removes cleanly again -- entirely inside
     # a temp home. Windows has its own Startup-folder checks below.
@@ -372,6 +409,167 @@ def selfcheck(stream=sys.stdout) -> int:
     check(pause_reason(unlocked, json.dumps(disabled), "HDMI-A-1")
           == REASON_OUTPUT_OFF,
           "F2: a disabled output did not pause")
+
+    # Smart gaze and privacy shield: Hyprland replies parse into the focused
+    # window, a title-bar target, bar rectangles, and a privacy match that
+    # never carries the sensitive title.
+    active_reply = json.dumps({
+        "address": "0xabc", "mapped": True, "hidden": False,
+        "at": [100, 200], "size": [800, 600], "monitor": 0,
+        "class": "org.keepassxc.KeePassXC", "initialClass": "org.keepassxc.KeePassXC",
+        "title": "Passwords — KeePassXC",
+    })
+    parsed = parse_activewindow(active_reply)
+    check(parsed is not None
+          and parsed.address == "0xabc"
+          and parsed.app == "org.keepassxc.KeePassXC"
+          and parsed.rect == (100.0, 200.0, 800.0, 600.0)
+          and parsed.monitor == 0
+          and window_title_point(parsed) == (500.0, 228.0),
+          "attention: active window did not parse into a title-bar target")
+    check(parse_activewindow("{}") is None
+          and parse_activewindow("not json") is None
+          and parse_activewindow(None) is None,
+          "attention: empty or garbage activewindow was not ignored")
+    layers_reply = json.dumps({
+        "HDMI-A-1": {"levels": {
+            "0": [{"namespace": "omarchy-background", "x": 0, "y": 0,
+                   "w": 1536, "h": 864}],
+            "2": [{"namespace": "omarchy-bar", "x": 0, "y": 0,
+                   "w": 1536, "h": 26}],
+        }},
+        "DP-1": {"levels": {
+            "2": [{"namespace": "waybar", "x": 1536, "y": 0,
+                   "w": 1920, "h": 32}],
+        }},
+    })
+    bars = parse_bar_rects(layers_reply)
+    check((0.0, 0.0, 1536.0, 26.0) in bars
+          and (1536.0, 0.0, 1920.0, 32.0) in bars
+          and len(bars) == 2,
+          f"attention: bar layers did not parse: {bars}")
+    shifted = parse_bar_rects(layers_reply, [
+        {"name": "HDMI-A-1", "x": 0, "y": 0},
+        {"name": "DP-1", "x": 1536, "y": 0},
+    ])
+    check((0.0, 0.0, 1536.0, 26.0) in shifted
+          and (3072.0, 0.0, 1920.0, 32.0) in shifted,
+          f"attention: layer bars ignored monitor origins: {shifted}")
+    reserved_reply = json.dumps([
+        {"name": "HDMI-A-1", "x": 0, "y": 0, "width": 1920, "height": 1080,
+         "scale": 1.25, "reserved": [0, 26, 0, 0]},
+        {"name": "DP-1", "x": 1920, "y": 0, "width": 1920, "height": 1080,
+         "scale": 1.0, "reserved": [0, 0, 40, 0]},
+    ])
+    reserved_bars = bar_rects_from_monitors(reserved_reply)
+    check((0.0, 0.0, 1536.0, 26.0) in reserved_bars
+          and any(abs(rect[0] - 3800.0) < 0.01 for rect in reserved_bars),
+          f"attention: monitor reserved bars did not parse: {reserved_bars}")
+
+    normal_window = ActiveWindow(app="firefox", title="Docs — Mozilla Firefox")
+    sensitive_window = ActiveWindow(app="org.keepassxc.KeePassXC",
+                                    title="Passwords — KeePassXC")
+    private_window = ActiveWindow(app="firefox",
+                                  title="New Private Window — Mozilla Firefox")
+    check(privacy_match(sensitive_window, Config()) == "app"
+          and privacy_match(private_window, Config()) == "title"
+          and privacy_match(normal_window, Config()) is None
+          and privacy_match(sensitive_window,
+                            Config(privacy_apps=("KEEPASS",))) == "app"
+          and privacy_match(sensitive_window,
+                            Config(privacy_apps=("other",))) is None
+          and privacy_match(normal_window, Config(privacy_force=True))
+          == "manual"
+          and privacy_match(sensitive_window,
+                            Config(privacy_shield=False)) is None
+          and privacy_match(sensitive_window,
+                            Config(privacy_shield=False,
+                                   privacy_force=True)) == "manual",
+          "privacy: sensitive/private matching is wrong")
+    check(is_own_window(ActiveWindow(title=APP_NAME))
+          and is_own_window(ActiveWindow(title=APP_NAME + " settings"))
+          and not is_own_window(normal_window),
+          "privacy: neo-eyes' own windows were not ignored")
+
+    # Runtime attention/privacy wiring: a sensitive window closes the view,
+    # status reports only the category (never the title), and manual force
+    # still works when automatic matching is off.
+    class ProbeCursor:
+        error = ""
+
+        def pos(self):
+            return (100.0, 100.0)
+
+    class ProbeTracker:
+        rect = (0.0, 300.0, 360.0, 170.0)
+
+        def refresh(self):
+            pass
+
+    class ProbeApp(AppBase):
+        def _make_cursor(self):
+            return ProbeCursor()
+
+        def _make_window_tracker(self):
+            return ProbeTracker()
+
+        def _request_redraw(self):
+            pass
+
+        def _set_opacity(self, value):
+            pass
+
+        def _window_size(self):
+            return (360, 170)
+
+        def _apply_mode(self):
+            pass
+
+        def _apply_size(self):
+            pass
+
+        def _schedule_track(self, delay_ms):
+            pass
+
+        def _start_control_accept(self):
+            pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        probe_path = Path(tmp) / "config.toml"
+        probe_path.write_text(CONFIG_TEMPLATE, encoding="utf-8")
+        probe = ProbeApp(load_config(probe_path), probe_path, {})
+        secret_title = "Passwords — KeePassXC — Super Secret"
+        probe.attention.active = ActiveWindow(
+            app="org.keepassxc.KeePassXC", title=secret_title,
+            rect=(100.0, 100.0, 800.0, 600.0))
+        probe._update_attention(10.0, poll=False)
+        status = probe._status()
+        check(probe.view.forced_closed and "closed (sensitive app)" in status
+              and secret_title not in status,
+              "privacy: runtime did not close or leaked the window title")
+        probe.attention.active = ActiveWindow(app="firefox", title="Docs")
+        probe._update_attention(11.0, poll=False)
+        check(not probe.view.forced_closed and "privacy   open" in probe._status(),
+              "privacy: leaving the sensitive window did not reopen")
+        check(probe.handle("privacy") == "privacy = auto"
+              and probe.handle("privacy on") == "privacy = forced closed"
+              and probe.view.forced_closed
+              and "closed (manual)" in probe._status()
+              and probe.handle("privacy auto") == "privacy = auto"
+              and not probe.view.forced_closed,
+              "privacy: ctl privacy on/off/auto did not drive the shield")
+        probe.handle("privacy_shield off")
+        probe.attention.active = ActiveWindow(
+            app="org.keepassxc.KeePassXC", title=secret_title)
+        probe._update_attention(12.0, poll=False)
+        check(not probe.view.forced_closed
+              and "privacy   disabled" in probe._status(),
+              "privacy: privacy_shield off did not disable matching")
+        probe.handle("privacy_shield on")
+        probe.handle("privacy_apps none")
+        probe._update_attention(13.0, poll=False)
+        check(not probe.view.forced_closed,
+              "privacy: clearing privacy_apps did not stop app matching")
 
     # In fullscreen the eye height is capped at 28% of the surface (D3);
     # in window mode it is capped at 48% to leave room for the stage (R3);
@@ -608,6 +806,27 @@ def selfcheck(stream=sys.stdout) -> int:
           "fullscreen: the pair is not centred on the output")
     check(abs(view.origin[0] - (1536.0 - view.origin[0] - surface_w)) <= 1.0,
           f"fullscreen: the cut {view.origin[0]}+{surface_w} is not symmetric")
+    # The cut surface is drawn translated by -origin, so gaze coordinates
+    # must subtract that offset from the global surface rectangle.
+    view.tracker.rect = (
+        (1536.0 - surface_w) / 2.0,
+        26.0 + (838.0 - surface_h) / 2.0,
+        surface_w, surface_h,
+    )
+    left_shape = view.shapes()[0]
+    expected = (view.tracker.rect[0] - view.origin[0],
+                view.tracker.rect[1] - view.origin[1])
+    check(abs(view._origin()[0] - expected[0]) < 1e-6
+          and abs(view._origin()[1] - expected[1]) < 1e-6,
+          f"fullscreen: gaze origin {view._origin()} is not {expected}")
+    # A pointer above the cut eyes must look up towards it, not down.
+    view._pointer = (
+        expected[0] + left_shape.cx,
+        expected[1] + left_shape.cy - 200.0,
+    )
+    look_x, look_y = view._gaze(left_shape.cx, left_shape.cy, left_shape.ry)
+    check(look_y < -1.0,
+          f"fullscreen: gaze direction is inverted (look_y={look_y:.2f})")
 
     # N7: the cached backdrop is the eyes, not the output.
     config = Config(theme="mono", mode="fullscreen")
@@ -909,6 +1128,112 @@ def selfcheck(stream=sys.stdout) -> int:
           and _coerce("sleep_after", "99999") == 7200
           and _coerce("reactive", "off") is False,
           "config: sleep_after / reactive did not coerce")
+
+    # Smart gaze: focus changes glance at the window title bar, the bar is a
+    # resting target, and moving the pointer wins immediately.
+    class StillCursor:
+        error = ""
+
+        def pos(self):
+            return None
+
+    smart = Config(theme="mono", mode="overlay", blink=False, wander=False,
+                   sleep_after=0, follow_window=True, follow_bar=False)
+    smart_view = EyesView(smart, build_palette(smart), StillCursor(),
+                          WindowTracker("neo-eyes"))
+    smart_view.width, smart_view.height = 360.0, 170.0
+    smart_view.tracker.rect = (0.0, 300.0, 360.0, 170.0)
+    smart_view._pointer = (180.0, 600.0)
+    smart_view._last_move = 9.0
+    smart_view.focus_target = (180.0, 100.0)
+    smart_view.notify_focus_changed(9.5, smart_view.focus_target)
+    check(smart_view.tick(9.5, 0.05)
+          and smart_view.look[0][1] < -1.0,
+          "smart gaze: a focus change did not glance at the title bar")
+    smart_view._pointer = (250.0, 600.0)
+    smart_view._last_move = 9.6
+    smart_view.tick(9.6, 0.05)
+    check(smart_view._focus_glance_until == 0.0,
+          "smart gaze: pointer movement did not cancel the focus glance")
+    missing_pointer = EyesView(smart, build_palette(smart), StillCursor(),
+                               WindowTracker("neo-eyes"))
+    missing_pointer.width, missing_pointer.height = 360.0, 170.0
+    missing_pointer.tracker.rect = (0.0, 300.0, 360.0, 170.0)
+    missing_pointer.focus_target = (180.0, 100.0)
+    missing_pointer.notify_focus_changed(9.5, missing_pointer.focus_target)
+    check(missing_pointer.tick(9.5, 0.05)
+          and missing_pointer.look[0][1] < -1.0,
+          "smart gaze: a missing cursor broke the focus glance")
+
+    bar_config = Config(theme="mono", mode="overlay", blink=False, wander=False,
+                        sleep_after=0, follow_window=False, follow_bar=True)
+    bar_view = EyesView(bar_config, build_palette(bar_config), StillCursor(),
+                        WindowTracker("neo-eyes"))
+    bar_view.width, bar_view.height = 360.0, 170.0
+    bar_view.tracker.rect = (0.0, 300.0, 360.0, 170.0)
+    bar_view._pointer = (180.0, 385.0)
+    bar_view._last_move = 0.0
+    bar_view.bar_rects = [(0.0, 0.0, 1536.0, 26.0)]
+    check(bar_view._bar_target() == (180.0, 13.0),
+          f"smart gaze: bar target is {bar_view._bar_target()}")
+    bar_view.tick(10.0, 0.05)
+    check(bar_view._glancing and bar_view.look[0][1] < -1.0,
+          "smart gaze: a resting pointer did not glance at the bar")
+    check(privacy_match(normal_window, smart) is None
+          and smart.follow_window,
+          "smart gaze: the test config was mutated")
+
+    # Privacy shield: forced closure reaches exactly shut lids, paints no
+    # iris leak, settles to a still frame, holds briefly and reopens.
+    private_config = Config(theme="mono", mode="overlay", shadow=False,
+                            blink=True, wander=True, sleep_after=0)
+    private_view = rest_view()
+    private_view.config = private_config
+    private_view.set_privacy(True, "app", 10.0)
+    clock = 10.0
+    for _ in range(5):           # 0.1 s: already mostly shut
+        clock += 0.02
+        private_view.tick(clock, 0.02)
+    check(private_view.privacy > 0.9,
+          f"privacy: closure is too slow ({private_view.privacy:.2f} at 0.1 s)")
+    for _ in range(75):
+        clock += 0.02
+        private_view.tick(clock, 0.02)
+    upper_left, upper_right = private_view.lids()
+    check(private_view.privacy == 1.0 and private_view.forced_closed
+          and upper_left.upper == 1.0 and upper_left.lower == 1.0
+          and upper_right.upper == 1.0 and upper_right.lower == 1.0,
+          "privacy: the eyes did not shut completely")
+    settled = private_view.tick(clock + 0.02, 0.02)
+    check(not settled,
+          "privacy: a shut eye still requested frames")
+    shut = render(private_view)
+    private_view.pupil_scale = 0.72
+    private_view.look = [(20.0, 10.0), (-20.0, -10.0)]
+    leaked = render(private_view)
+    check(bytes(shut.get_data()) == bytes(leaked.get_data()),
+          "privacy: the iris leaked through the forced-shut lids")
+    private_view.set_privacy(False, "", 20.0)
+    release = 20.0
+    for _ in range(15):          # 0.3 s: still inside the release hold
+        release += 0.02
+        private_view._update_privacy(release, 0.02)
+    check(private_view.privacy == 1.0,
+          "privacy: the release hold was shorter than 0.35 s")
+    for _ in range(100):         # 2 s more: fully open again
+        release += 0.02
+        private_view._update_privacy(release, 0.02)
+    check(not private_view.forced_closed and private_view.privacy == 0.0
+          and private_view.lids()[0].idle,
+          "privacy: the eyes did not reopen after the hold")
+    sleepy = Config(theme="mono", mode="overlay", shadow=False,
+                    sleep_after=1)
+    sleepy_view = rest_view()
+    sleepy_view.config = sleepy
+    sleepy_view.set_privacy(True, "app", 0.0)
+    sleepy_view._update_mood(100.0, 0.05)
+    check(not sleepy_view.sleeping and sleepy_view.lid == 0.0,
+          "privacy: dozing moved the lids while the shield was shut")
 
     # Windows/platform portability: defaults, helpers, paths, Startup folder
     # launcher and both control endpoint kinds, all offscreen and in temp dirs.
